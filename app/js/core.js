@@ -177,7 +177,7 @@ var App = (function () {
     },
     remove: function (id) {
       this.save(this.list().filter(function (p) { return p.id !== id; }));
-      ['sahne_prefs_', 'sahne_progress_', 'sahne_fav_', 'sahne_trackmem_'].forEach(function (k) { try { localStorage.removeItem(k + id); } catch (e) { /* yoksay */ } });
+      ['sahne_prefs_', 'sahne_progress_', 'sahne_fav_', 'sahne_trackmem_', 'sahne_watched_'].forEach(function (k) { try { localStorage.removeItem(k + id); } catch (e) { /* yoksay */ } });
     }
   };
 
@@ -237,6 +237,103 @@ var App = (function () {
       return out.slice(0, 20);
     }
   };
+
+  // İzlenen bölümler (profile özel): { <dizi id>: { n: bölüm sayısı, u: son değişiklik, title, poster, backdrop, w: { <bölüm id>: 1 } } }
+  // İlerleme kayıtları en eskiden budandığı için izlendi bilgisi ayrı tutulur.
+  A.watched = (function () {
+    var memo = null, memoKey = '';
+    function key() { return A.pk('sahne_watched'); }
+    function all() {
+      if (memoKey !== key()) { memoKey = key(); memo = A.store.get(memoKey, {}); }
+      return memo;
+    }
+    function save() {
+      var ids = Object.keys(memo);
+      if (ids.length > 400) {
+        ids.sort(function (a, b) { return memo[a].u - memo[b].u; });
+        ids.slice(0, ids.length - 400).forEach(function (k) { delete memo[k]; });
+      }
+      A.store.set(key(), memo);
+    }
+    function touch(s, n) {
+      var a = all(), r = a[s.id] || (a[s.id] = { w: {} });
+      if (n) r.n = n;
+      r.u = Date.now();
+      r.title = s.title;
+      r.poster = s.poster || '';
+      r.backdrop = s.backdrop || '';
+      return r;
+    }
+    var W = {
+      // Dizi sayfası için durum: { seen: { id: 1 }, pct: { id: yüzde }, left: { id: kalan sn }, count }
+      view: function (s, q) {
+        var prog = A.progress.all(), r = all()[s.id], st = { seen: {}, pct: {}, left: {}, count: 0 }, legacy = false;
+        q.forEach(function (e) {
+          var p = prog['e' + e.id], ratio = p && p.dur ? p.t / p.dur : 0;
+          if ((r && r.w[e.id]) || ratio >= 0.95) {
+            st.seen[e.id] = 1;
+            st.count++;
+            if (!r || !r.w[e.id]) legacy = true; // önceki sürümden kalan bitmiş bölüm
+          }
+          if (ratio > 0 && ratio < 0.95) { st.pct[e.id] = Math.max(2, Math.round(ratio * 100)); st.left[e.id] = p.dur - p.t; }
+        });
+        if (legacy || (r && (r.n !== q.length || Object.keys(r.w).length !== st.count))) {
+          var u = r && r.u;
+          r = touch(s, q.length);
+          if (u) r.u = u;
+          r.w = A.extend({}, st.seen);
+          save();
+        }
+        return st;
+      },
+      // Bölümleri izlendi / izlenmedi yap
+      mark: function (s, q, ids, on) {
+        var r = touch(s, q.length);
+        ids.forEach(function (id) {
+          if (on) r.w[id] = 1; else delete r.w[id];
+          if (A.progress.get('e' + id)) A.progress.put('e' + id, null); // yarım kalan süre de sıfırlanır
+        });
+        if (!Object.keys(r.w).length) delete all()[s.id];
+        save();
+      },
+      // Oynatıcı: bölüm bitti
+      finish: function (it, total) {
+        var r = all()[it.seriesId];
+        if (r && r.w[it.id]) return;
+        touch({ id: it.seriesId, title: it.title, poster: it.poster, backdrop: it.backdrop }, total).w[it.id] = 1;
+        save();
+      },
+      // Afiş üstü için: { done: izlenen, total } ya da null
+      summary: function (id) {
+        var r = all()[id], n = r ? Object.keys(r.w).length : 0;
+        return n ? { done: n, total: r.n || 0 } : null;
+      },
+      // Bu profilin başladığı diziler, son izlenen önce
+      series: function () {
+        var a = all(), out = {}, prog = A.progress.all();
+        Object.keys(a).forEach(function (id) { out[id] = { type: 'series', id: +id || id, title: a[id].title, poster: a[id].poster, backdrop: a[id].backdrop, u: a[id].u }; });
+        Object.keys(prog).forEach(function (k) {
+          var p = prog[k];
+          if (k.charAt(0) !== 's' || p.type !== 'series') return;
+          if (!out[p.id]) out[p.id] = { type: 'series', id: p.id, title: p.title, poster: p.poster, backdrop: p.backdrop, u: 0 };
+          out[p.id].u = Math.max(out[p.id].u, p.updated || 0);
+        });
+        return Object.keys(out).map(function (k) { return out[k]; }).sort(function (x, y) { return y.u - x.u; });
+      },
+      // Sırada izlenecek bölüm: { ep, state: 'new' | 'cont' | 'done' }
+      next: function (s, q, st) {
+        var p = A.progress.get('s' + s.id), at = -1, i;
+        if (p) for (i = 0; i < q.length; i++) if (String(q[i].id) === String(p.epId)) at = i;
+        if (at >= 0 && !st.seen[q[at].id]) return { ep: q[at], state: 'cont' };
+        if (at < 0) for (i = 0; i < q.length; i++) if (st.seen[q[i].id]) at = i;
+        if (at < 0) return { ep: q[0], state: 'new' };
+        for (i = at + 1; i < q.length; i++) if (!st.seen[q[i].id]) return { ep: q[i], state: 'cont' };
+        for (i = 0; i < at; i++) if (!st.seen[q[i].id]) return { ep: q[i], state: 'cont' };
+        return { ep: q[0], state: 'done' };
+      }
+    };
+    return W;
+  }());
 
   A.fav = {
     list: function () { return A.store.get(A.pk('sahne_fav'), []); },
@@ -405,42 +502,224 @@ var App = (function () {
   }
   A.isM3U = function () { return !!(A.creds && A.creds.type === 'm3u'); };
 
-  A.api = function (params, cb) {
-    if (A.isM3U()) { m3uApi(params, cb); return; }
-    var q = 'username=' + encodeURIComponent(A.creds.user) + '&password=' + encodeURIComponent(A.creds.pass);
-    var key = '';
-    for (var k in params) {
-      if (params.hasOwnProperty(k)) {
-        q += '&' + k + '=' + encodeURIComponent(params[k]);
-        key += k + '=' + params[k] + ';';
+  // ---- kalıcı önbellek (IndexedDB): listeler TV'de saklanır, uygulama açılışta bunları hemen gösterir.
+  // Yalnızca içerik listeleri yazılır; hesap bilgisi ve yayın adresi yazılmaz. IndexedDB yoksa sessizce devre dışı kalır.
+  var DAY = 86400000;
+  A.disk = (function () {
+    var db = null, state = 0, waiting = []; // 0 açılmadı, 1 açılıyor, 2 hazır, 3 yok
+
+    function open(cb) {
+      if (state > 1) { cb(db); return; }
+      waiting.push(cb);
+      if (state === 1) return;
+      state = 1;
+      var settled = false;
+      function finish(d) {
+        if (settled) { if (d) d.close(); return; }
+        settled = true;
+        db = d;
+        state = d ? 2 : 3;
+        if (!d) A.log('önbellek kullanılamıyor');
+        var w = waiting;
+        waiting = [];
+        w.forEach(function (f) { f(db); });
       }
+      setTimeout(function () { finish(null); }, 2000);
+      try {
+        var rq = (window.indexedDB || window.webkitIndexedDB).open('velvo_cache', 1);
+        rq.onupgradeneeded = function () { rq.result.createObjectStore('kv', { keyPath: 'k' }).createIndex('t', 't'); };
+        rq.onsuccess = function () { finish(rq.result); };
+        rq.onerror = rq.onblocked = function () { finish(null); };
+      } catch (e) { finish(null); }
     }
-    if (key && cache[key]) { cb(null, cache[key]); return; }
-    if (key && inflight[key]) { inflight[key].push(cb); return; }
-    if (key) inflight[key] = [cb];
-    var xhr = new XMLHttpRequest();
-    var done = function (err, data) {
-      var cbs = key ? inflight[key] : [cb];
-      if (key) delete inflight[key];
-      if (!err && key) cache[key] = data;
-      cbs.forEach(function (f) { f(err, data); });
+
+    function write(fn) {
+      open(function (d) {
+        if (!d) return;
+        try {
+          var tx = d.transaction('kv', 'readwrite');
+          tx.onabort = function () {
+            var quota = tx.error && tx.error.name === 'QuotaExceededError';
+            A.log('önbellek yazılamadı: ' + (tx.error && tx.error.name));
+            if (quota) D.clear(); // yer kalmadıysa sıfırdan başla
+          };
+          fn(tx.objectStore('kv'));
+        } catch (e) { A.log('önbellek hatası: ' + e.name); }
+      });
+    }
+
+    var D = {
+      // cb({ k, t, v }) ya da cb(null)
+      get: function (k, cb) {
+        var done = false;
+        function once(r) { if (!done) { done = true; cb(r || null); } }
+        open(function (d) {
+          if (!d) { once(null); return; }
+          setTimeout(function () { once(null); }, 3000);
+          try {
+            var rq = d.transaction('kv').objectStore('kv').get(k);
+            rq.onsuccess = function () { once(rq.result); };
+            rq.onerror = function () { once(null); };
+          } catch (e) { once(null); }
+        });
+      },
+      put: function (k, v) { write(function (st) { st.put({ k: k, t: Date.now(), v: v }); }); },
+      clear: function () { write(function (st) { st.clear(); }); },
+      // Verilen önekle başlayan kayıtları siler
+      drop: function (prefix) {
+        write(function (st) {
+          st.openCursor(IDBKeyRange.bound(prefix, prefix + '\uffff')).onsuccess = function (e) {
+            var c = e.target.result;
+            if (c) { c['delete'](); c['continue'](); }
+          };
+        });
+      },
+      // İki haftadır yenilenmeyen kayıtları siler
+      prune: function () {
+        write(function (st) {
+          st.index('t').openCursor(IDBKeyRange.upperBound(Date.now() - 14 * DAY)).onsuccess = function (e) {
+            var c = e.target.result;
+            if (c) { c['delete'](); c['continue'](); }
+          };
+        });
+      }
     };
+    return D;
+  }());
+
+  // Önbellek anahtarı hesaba özeldir; adres ve kullanıcı adı yerine özetleri kullanılır
+  A.acctKey = function (creds) {
+    var c = creds || A.creds || {}, str = (c.base || c.url || '') + '|' + (c.user || ''), n = 5381;
+    for (var i = 0; i < str.length; i++) n = ((n * 33) ^ str.charCodeAt(i)) >>> 0;
+    return n.toString(36);
+  };
+
+  // Listelerden yalnızca kullanılan alanlar tutulur (bellek ve disk için)
+  var FIELDS = {
+    get_vod_streams: ['stream_id', 'name', 'rating', 'stream_icon', 'container_extension', 'added', 'category_id'],
+    get_series: ['series_id', 'name', 'releaseDate', 'rating', 'cover', 'backdrop_path', 'plot', 'genre', 'last_modified', 'category_id'],
+    get_live_streams: ['stream_id', 'name', 'stream_icon', 'category_id', 'epg_channel_id'],
+    get_vod_categories: ['category_id', 'category_name'],
+    get_series_categories: ['category_id', 'category_name'],
+    get_live_categories: ['category_id', 'category_name']
+  };
+  function slim(action, list) {
+    var f = FIELDS[action];
+    if (!f || !(list instanceof Array)) return list;
+    return list.map(function (x) {
+      var o = {};
+      for (var i = 0; i < f.length; i++) if (x[f[i]] != null && x[f[i]] !== '') o[f[i]] = x[f[i]];
+      return o;
+    });
+  }
+  // İki listenin aynı olup olmadığını anlamak için kısa özet
+  function signature(list) {
+    var n = list.length;
+    for (var i = 0; i < list.length; i++) {
+      var x = list[i], str = (x.stream_id || x.series_id || x.category_id) + '|' + (x.added || x.last_modified || '') + '|' + (x.name || x.category_name || '');
+      for (var j = 0; j < str.length; j++) n = ((n * 31) + str.charCodeAt(j)) | 0;
+    }
+    return n;
+  }
+
+  var FRESH = 30 * 60000;   // bundan yeni kayıt yeniden istenmez
+  var MEM_MAX = 40;         // bellekte tutulan yanıt sayısı
+  var memKeys = [], gen = 0, refreshQueue = [], refreshing = false;
+  A.onClear = [];           // hesap değişince çağrılır
+  A.onRefresh = null;       // function (params): arka planda yenilenen liste değiştiyse çağrılır
+
+  function remember(key, data) {
+    if (!cache[key]) {
+      memKeys.push(key);
+      if (memKeys.length > MEM_MAX) delete cache[memKeys.shift()];
+    }
+    cache[key] = data;
+  }
+
+  function request(params, cb) {
+    var q = 'username=' + encodeURIComponent(A.creds.user) + '&password=' + encodeURIComponent(A.creds.pass);
+    for (var k in params) if (params.hasOwnProperty(k)) q += '&' + k + '=' + encodeURIComponent(params[k]);
+    var xhr = new XMLHttpRequest();
     xhr.open('GET', A.creds.base + '/player_api.php?' + q, true);
     xhr.timeout = 60000;
     xhr.onload = function () {
-      if (xhr.status < 200 || xhr.status >= 300) { done('HTTP ' + xhr.status); return; }
+      if (xhr.status < 200 || xhr.status >= 300) { cb('HTTP ' + xhr.status); return; }
       var data;
-      try { data = JSON.parse(xhr.responseText); } catch (e) { done('Sunucu yanıtı okunamadı'); return; }
-      done(null, data);
+      try { data = JSON.parse(xhr.responseText); } catch (e) { cb('Sunucu yanıtı okunamadı'); return; }
+      cb(null, slim(params.action, data));
     };
-    xhr.onerror = function () { done('Bağlantı hatası'); };
-    xhr.ontimeout = function () { done('Zaman aşımı'); };
+    xhr.onerror = function () { cb('Bağlantı hatası'); };
+    xhr.ontimeout = function () { cb('Zaman aşımı'); };
     xhr.send();
+  }
+
+  // Eskiyen kayıtları tek tek, arayüz sakinken yeniler; film oynarken bekler
+  function runRefresh() {
+    if (refreshing || !refreshQueue.length) return;
+    refreshing = true;
+    setTimeout(function () {
+      refreshing = false;
+      if (A.router.top() && A.router.top().name === 'player') { setTimeout(runRefresh, 5000); return; }
+      var job = refreshQueue.shift(), g = gen;
+      if (!job) return;
+      refreshing = true;
+      request(job.params, function (err, data) {
+        refreshing = false;
+        if (g === gen && !err && data instanceof Array && data.length) {
+          var changed = signature(data) !== signature(job.old);
+          A.disk.put(job.dk, data);
+          if (changed) {
+            remember(job.key, data);
+            if (A.onRefresh) A.onRefresh(job.params);
+          }
+        }
+        runRefresh();
+      });
+    }, 1500);
+  }
+
+  A.api = function (params, cb) {
+    if (A.isM3U()) { m3uApi(params, cb); return; }
+    var key = '', g = gen, action = params.action;
+    for (var k in params) if (params.hasOwnProperty(k)) key += k + '=' + params[k] + ';';
+    if (key && cache[key]) { cb(null, cache[key]); return; }
+    if (key && inflight[key]) { inflight[key].push(cb); return; }
+    var cbs = [cb];
+    if (key) inflight[key] = cbs;
+    var isList = !!FIELDS[action], isCats = /_categories$/.test(action || '');
+    var whole = isList && !isCats && params.category_id == null; // tüm arşiv: çok büyük, saklanmaz
+    var dk = isList && !whole ? A.acctKey() + '|' + key : null;
+
+    function done(err, data) {
+      if (inflight[key] === cbs) delete inflight[key];
+      if (!err && key && !whole && g === gen) remember(key, data);
+      cbs.forEach(function (f) { f(err, data); });
+    }
+    function fetch() {
+      request(params, function (err, data) {
+        if (!err && dk && g === gen && data instanceof Array && data.length) A.disk.put(dk, data);
+        done(err, data);
+      });
+    }
+    if (!dk) { fetch(); return; }
+    A.disk.get(dk, function (rec) {
+      if (g !== gen) { done('Bağlantı hatası'); return; }
+      if (!rec) { fetch(); return; }
+      done(null, rec.v);
+      if (Date.now() - rec.t > FRESH) { refreshQueue.push({ key: key, dk: dk, params: params, old: rec.v }); runRefresh(); }
+    });
   };
-  // Hesap değişince tüm sağlayıcı verisini unut
-  A.clearCache = function () { cache = {}; M3U.data = null; A.cats = { movie: null, series: null, live: null }; };
-  A.dropCache = function (action) {
-    for (var k in cache) if (cache.hasOwnProperty(k) && k.indexOf('action=' + action) === 0) delete cache[k];
+  // Hesap değişince bellekteki sağlayıcı verisini unut (diskteki kayıtlar hesaba özel anahtarla durur)
+  A.clearCache = function () {
+    gen++;
+    cache = {};
+    memKeys = [];
+    inflight = {};
+    refreshQueue = [];
+    M3U.data = null;
+    A.cats = { movie: null, series: null, live: null };
+    A.router.memo = {};
+    A.onClear.forEach(function (f) { f(); });
   };
 
   A.streamUrl = function (kind, id, ext) {
@@ -449,7 +728,7 @@ var App = (function () {
       encodeURIComponent(A.creds.pass) + '/' + id + '.' + (ext || 'mp4');
   };
 
-  // Kategoriler (bir kez yüklenir)
+  // Kategoriler (bir kez yüklenir; arka planda yenilenirse sonraki ekranda güncel hâli görünür)
   A.cats = { movie: null, series: null, live: null };
   A.loadCats = function (type, cb) {
     if (A.cats[type]) { cb(null, A.cats[type]); return; }
@@ -479,14 +758,20 @@ var App = (function () {
     }
   };
 
-  A.loadList = function (type, catId, cb) {
-    var action = { movie: 'get_vod_streams', series: 'get_series', live: 'get_live_streams' }[type];
-    var params = { action: action };
+  // Ham liste: büyük kategorilerde öğeler yalnızca gösterilirken dönüştürülür (A.toItem). Dönen diziyi değiştirme.
+  var LIST_ACTION = { movie: 'get_vod_streams', series: 'get_series', live: 'get_live_streams' };
+  A.loadRaw = function (type, catId, cb) {
+    var params = { action: LIST_ACTION[type] };
     if (catId != null) params.category_id = catId;
-    A.api(params, function (err, list) {
-      if (err) { cb(err); return; }
-      cb(null, (list || []).map(A.toItem[type]));
-    });
+    A.api(params, function (err, list) { cb(err, err ? null : list instanceof Array ? list : []); });
+  };
+  // Yeniden eskiye sıralı kopya
+  A.newest = function (raw) {
+    return raw.slice().sort(function (a, b) { return (+(b.added || b.last_modified) || 0) - (+(a.added || a.last_modified) || 0); });
+  };
+  // Yenilenen liste bu ekrandaki listelerden biri mi?
+  A.sameList = function (params, type, catId) {
+    return params.action === LIST_ACTION[type] && String(params.category_id) === String(catId);
   };
 
   // ---------------------------------------------------------------- webOS sistem servisi
@@ -520,18 +805,30 @@ var App = (function () {
 
   // ---------------------------------------------------------------- tembel görsel yükleme
 
-  var lazyTimer = null;
+  var lazyTimer = null, lazyTimer2 = null;
+  function loadVisible() {
+    // Görünmeyen raflardaki kartlar tek tek ölçülmez
+    var row = null, rowOn = true;
+    A.$$('[data-bg]').forEach(function (e) {
+      var m = A.parentWith(e, 'mem'), r;
+      if (m !== row) {
+        row = m;
+        if (m) { r = m.getBoundingClientRect(); rowOn = r.bottom > -300 && r.top < 1380; }
+      }
+      if (m && !rowOn) return;
+      r = e.getBoundingClientRect();
+      if (r.right > -300 && r.left < 2220 && r.bottom > -300 && r.top < 1380) {
+        e.style.backgroundImage = 'url("' + e.getAttribute('data-bg') + '")';
+        e.removeAttribute('data-bg');
+      }
+    });
+  }
+  // İkinci geçiş kayma animasyonu bittikten sonradır: uzağa atlayınca konumlar ancak o zaman kesinleşir
   A.lazy = function () {
     clearTimeout(lazyTimer);
-    lazyTimer = setTimeout(function () {
-      A.$$('[data-bg]').forEach(function (e) {
-        var r = e.getBoundingClientRect();
-        if (r.right > -300 && r.left < 2220 && r.bottom > -300 && r.top < 1380) {
-          e.style.backgroundImage = 'url("' + e.getAttribute('data-bg') + '")';
-          e.removeAttribute('data-bg');
-        }
-      });
-    }, 60);
+    clearTimeout(lazyTimer2);
+    lazyTimer = setTimeout(loadVisible, 60);
+    lazyTimer2 = setTimeout(loadVisible, 380);
   };
 
   // ---------------------------------------------------------------- odak motoru (uzamsal gezinme)
@@ -561,6 +858,7 @@ var App = (function () {
     F.cur = el;
     el.classList.add('focus');
     var inRail = !!A.parentWith(el, 'rail-zone');
+    if (!inRail && !F.modal) F.content = el; // sol menüden dönünce buraya gelinir
     A.$('#rail').classList.toggle('open', inRail);
     if (!opts.noScroll) F.reveal(el);
     if (el.onfocusx) el.onfocusx();
@@ -570,43 +868,114 @@ var App = (function () {
   F.first = function () {
     var list = F.all();
     var pref = A.$$('[data-autofocus]', F.root()).filter(function (e) { return e.offsetParent !== null; })[0];
-    F.set(pref || list.filter(function (e) { return !A.parentWith(e, 'rail-zone'); })[0] || list[0]);
+    // içerik henüz yoksa sol menüde açık olan sayfanın düğmesi
+    F.set(pref || list.filter(function (e) { return !A.parentWith(e, 'rail-zone'); })[0] || A.$('#rail .ri.on') || list[0]);
   };
 
   F.byKey = function (key) {
     if (!key) return null;
-    return F.all().filter(function (e) { return e.getAttribute('data-key') === key; })[0] || null;
+    var root = F.root(), i;
+    var roots = !F.modal && A.router.top() && A.router.top().rail ? [A.$('#rail'), root] : [root];
+    for (var j = 0; j < roots.length; j++) {
+      var list = roots[j].querySelectorAll('.fc');
+      for (i = 0; i < list.length; i++) if (list[i].getAttribute('data-key') === key && list[i].offsetParent !== null) return list[i];
+    }
+    return null;
   };
 
-  F.move = function (dir) {
+  // Öğenin ait olduğu grup: raf (.mem) ya da dikey liste (.vlist). Gruplar tek ölçümle elenir.
+  function groupOf(e) {
+    var p = e.parentNode;
+    return p.classList && p.classList.contains('vlist') ? p : A.parentWith(e, 'mem');
+  }
+
+  // direct: öğenin kendi yön davranışını (onnav) atla
+  F.move = function (dir, direct) {
     var cur = F.cur;
     if (!cur || cur.offsetParent === null || !F.root().contains(cur) && !A.parentWith(cur, 'rail-zone')) { F.first(); return; }
-    if (cur.onnav && cur.onnav(dir) === true) return;
+    if (!direct && cur.onnav && cur.onnav(dir) === true) return;
+    // Hızlı yol: rafta sağ/sol ve dikey listede yukarı/aşağı komşu öğe bellidir, ölçüm gerekmez
+    var par = cur.parentNode, back = dir === 'left' || dir === 'up', horiz = dir === 'left' || dir === 'right';
+    if (par.classList.contains(horiz ? 'track' : 'vlist')) {
+      var sib = back ? cur.previousElementSibling : cur.nextElementSibling;
+      if (sib && sib.classList.contains('fc') && sib.offsetParent !== null) { F.set(sib); return; }
+      if (!horiz) return; // menünün ucunda kal, başka bölüme atlama
+    }
+    // Sol menüden sağa: çıkılan öğeye dön
+    if (dir === 'right' && A.parentWith(cur, 'rail-zone') && F.content && F.root().contains(F.content) && F.content.offsetParent !== null) {
+      F.set(F.content);
+      return;
+    }
+
     var r = cur.getBoundingClientRect();
     var cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
     var best = null, bestScore = Infinity;
-    F.all().forEach(function (e) {
+
+    function consider(e) {
       if (e === cur) return;
       var q = e.getBoundingClientRect();
       if (!q.width && !q.height) return;
-      var ex = (q.left + q.right) / 2, ey = (q.top + q.bottom) / 2, primary, secondary;
-      if (dir === 'right' || dir === 'left') {
+      var ex = (q.left + q.right) / 2, ey = (q.top + q.bottom) / 2, primary, secondary, score;
+      if (horiz) {
         if (dir === 'right' ? q.left < r.right - 6 : q.right > r.left + 6) return;
         primary = dir === 'right' ? q.left - r.right : r.left - q.right;
         // aynı satırdakileri güçlü şekilde tercih et
         var overlap = Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top);
         secondary = overlap > 0 ? 0 : Math.abs(ey - cy);
-        var score = Math.max(primary, 0) + secondary * 6;
+        score = Math.max(primary, 0) + secondary * 6;
       } else {
         if (dir === 'down' ? q.top < r.bottom - 6 : q.bottom > r.top + 6) return;
         primary = dir === 'down' ? q.top - r.bottom : r.top - q.bottom;
         secondary = Math.abs(ex - cx);
-        // aynı "satır grubundaki" son odaklanan öğeye dön
         score = Math.max(primary, 0) * 1.4 + secondary;
       }
       if (score < bestScore) { bestScore = score; best = e; }
-    });
+    }
+
+    // Grubun verebileceği en iyi puan (alt sınır); null: bu yönde öğesi olamaz
+    function bound(g) {
+      if (!horiz && g.classList.contains('vlist')) return null; // yukarı/aşağı menülere geçirmez; onlara sol/sağ ile gidilir
+      var q = g.getBoundingClientRect();
+      if (!q.width && !q.height) return null;
+      if (horiz) {
+        if (g.classList.contains('vlist') && (dir === 'right' ? q.right <= r.right : q.left >= r.left)) return null;
+        if (Math.min(r.bottom, q.bottom) > Math.max(r.top, q.top)) return 0;
+        return Math.max(q.top - cy, cy - q.bottom, 0) * 6;
+      }
+      if (dir === 'down' ? q.bottom < r.bottom - 6 : q.top > r.top + 6) return null;
+      return Math.max(dir === 'down' ? q.top - r.bottom : r.top - q.bottom, 0) * 1.4;
+    }
+
+    var groups = [], last = null;
+    function collect(root) {
+      var list = root.querySelectorAll('.fc');
+      for (var i = 0; i < list.length; i++) {
+        var g = groupOf(list[i]);
+        if (!g) { consider(list[i]); continue; }
+        if (!last || last.el !== g) {
+          last = { el: g, items: [], min: bound(g) };
+          if (last.min !== null) groups.push(last);
+        }
+        last.items.push(list[i]);
+      }
+    }
+    if (!F.modal && A.router.top() && A.router.top().rail) collect(A.$('#rail'));
+    // Sütunlu sayfada (.col) yukarı/aşağı aynı sütunda kalır
+    collect((!horiz && A.parentWith(cur, 'col')) || F.root());
+    groups.sort(function (a, b) { return a.min - b.min; });
+    for (var gi = 0; gi < groups.length && groups[gi].min < bestScore; gi++) groups[gi].items.forEach(consider);
     if (best) {
+      // Menüye girerken en yakın öğeye değil, açık olan sayfaya/kategoriye/sekmeye git
+      var menu = groupOf(best);
+      // Sayfanın kendi menüsü varsa sola basınca önce ona gidilir; sol ana menüye oradan geçilir
+      if (dir === 'left' && menu === A.$('#rail')) {
+        var own = A.$('.vlist', F.root());
+        if (own && !own.contains(cur) && A.$('.fc', own)) menu = own;
+      }
+      if (menu && menu.classList.contains('vlist')) {
+        var act = A.$('.on', menu);
+        best = act && act.classList.contains('fc') && act.offsetParent !== null ? act : menu.contains(best) ? best : A.$('.fc', menu);
+      }
       // satıra geri dönerken o satırda en son seçilen öğeye git
       var row = A.parentWith(best, 'mem');
       if ((dir === 'up' || dir === 'down') && row && row !== A.parentWith(cur, 'mem') && row._last && row.contains(row._last) && row._last.offsetParent) best = row._last;
@@ -615,6 +984,12 @@ var App = (function () {
   };
 
   // Odaklanan öğeyi görünür yap: yatay (.hs > .track) ve dikey (.vs > .vtrack) kaydırma
+  // Kayma animasyonu sürerken ekrandaki konum ile hedef arasındaki fark
+  function lag(track, axis) {
+    var m = /matrix\(([^)]+)\)/.exec(window.getComputedStyle(track).transform || '');
+    return (track._off || 0) - (m ? +m[1].split(',')[axis === 'x' ? 4 : 5] : 0);
+  }
+
   F.reveal = function (el) {
     var row = A.parentWith(el, 'mem');
     if (row) row._last = el;
@@ -623,8 +998,9 @@ var App = (function () {
       var track = hs.firstElementChild, off = track._off || 0;
       var hr = hs.getBoundingClientRect(), er = el.getBoundingClientRect();
       var lpad = +(hs.getAttribute('data-lpad') || 0);
-      if (er.right > 1860) off -= er.right - 1860;
-      if (er.left < hr.left + lpad) off += hr.left + lpad - er.left;
+      var lx = lag(track, 'x'), eleft = er.left + lx, eright = er.right + lx;
+      if (eright > 1860) off -= eright - 1860;
+      if (eleft < hr.left + lpad) off += hr.left + lpad - eleft;
       if (off > 0) off = 0;
       track._off = off;
       track.style.transform = 'translateX(' + off + 'px)';
@@ -638,18 +1014,20 @@ var App = (function () {
       else {
         var tr = target.getBoundingClientRect();
         var topPad = +(vs.getAttribute('data-toppad') || 40), botPad = 40;
-        if (tr.top < vr.top + topPad) voff += vr.top + topPad - tr.top;
-        if (tr.bottom > vr.bottom - botPad) voff -= tr.bottom - (vr.bottom - botPad);
+        var ly = lag(vt, 'y'), ttop = tr.top + ly, tbot = tr.bottom + ly;
+        if (ttop < vr.top + topPad) voff += vr.top + topPad - ttop;
+        if (tbot > vr.bottom - botPad) voff -= tbot - (vr.bottom - botPad);
         if (voff > 0) voff = 0;
       }
       vt._off = voff;
       vt.style.transform = 'translateY(' + voff + 'px)';
+      if (vt._grid) vt._grid.update(voff);
     }
   };
 
   // ---------------------------------------------------------------- yönlendirici
 
-  var R = A.router = { stack: [] };
+  var R = A.router = { stack: [], memo: {} };
   A.screens = {};
 
   R.top = function () { return R.stack[R.stack.length - 1]; };
@@ -695,7 +1073,9 @@ var App = (function () {
   R.root = function (name, params) {
     var top = R.top();
     if (top && A.screens[top.name].leave) A.screens[top.name].leave(top);
-    R.stack = [{ name: name, params: params || {} }];
+    // Filmler/Diziler/Canlı TV'ye dönünce son açık kategori hatırlanır
+    if (top && A.screens[top.name].remember) R.memo[top.name] = top.state;
+    R.stack = [{ name: name, params: params || {}, state: R.memo[name] }];
     mount(R.stack[0], false);
   };
 

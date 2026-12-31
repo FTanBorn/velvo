@@ -1,6 +1,6 @@
 # Velvo Privacy Policy
 
-*Effective date: 3 October 2026* · [Türkçe](#velvo-gizlilik-politikası)
+*Effective date: 31 December 2026* · [Türkçe](#velvo-gizlilik-politikası)
 
 **Short version: Velvo collects no data. Everything you enter stays on your TV.**
 
@@ -13,7 +13,8 @@ The app keeps the following in its own local storage on the TV:
   - for M3U, the playlist URL
 - Profiles: name and color
 - Your preferences: interface language, preferred audio and subtitle language, subtitle style and home screen rows
-- Watch progress, My List, and the audio/subtitle choice you made for each series
+- Watch progress, watched episodes, My List, and the audio/subtitle choice you made for each series
+- A copy of your provider's category and title lists and a search index, so the app opens faster (Xtream only). It contains no password or stream address and is refreshed in the background.
 
 None of this is sent to the Velvo developers or anyone else.
 
@@ -39,7 +40,7 @@ Velvo uses webOS system services on the TV to select subtitle and audio tracks a
 
 ## Deleting your data
 
-- **Settings → IPTV account → Sign out** removes your playlist details.
+- **Settings → IPTV account → Sign out** removes your playlist details and the saved lists.
 - **Deleting a profile** removes that profile's preferences, progress, list and track choices.
 - **Uninstalling Velvo** removes everything it stored.
 
@@ -55,7 +56,7 @@ Changes to this policy are published in this repository with a new effective dat
 
 # Velvo Gizlilik Politikası
 
-*Yürürlük tarihi: 3 Ekim 2026* · [English](#velvo-privacy-policy)
+*Yürürlük tarihi: 31 Aralık 2026* · [English](#velvo-privacy-policy)
 
 **Kısaca: Velvo hiçbir veri toplamaz. Girdiğin her şey TV'nde kalır.**
 
@@ -68,7 +69,8 @@ Uygulama aşağıdakileri TV'deki kendi yerel depolamasında tutar:
   - M3U için liste adresi
 - Profiller: ad ve renk
 - Tercihlerin: arayüz dili, tercih edilen ses ve altyazı dili, altyazı görünümü ve ana sayfa satırları
-- İzleme ilerlemesi, Listem ve her dizi için yaptığın ses/altyazı seçimi
+- İzleme ilerlemesi, izlenen bölümler, Listem ve her dizi için yaptığın ses/altyazı seçimi
+- Uygulama daha hızlı açılsın diye sağlayıcının kategori ve içerik listelerinin bir kopyası ve arama dizini (yalnızca Xtream). Şifre ya da yayın adresi içermez ve arka planda yenilenir.
 
 Bunların hiçbiri Velvo geliştiricilerine ya da başka birine gönderilmez.
 
@@ -94,7 +96,7 @@ Velvo; altyazı ve ses kanalını seçmek ve YouTube uygulamasını açmak için
 
 ## Verilerini silmek
 
-- **Ayarlar → IPTV hesabı → Hesaptan çık**, liste bilgilerini siler.
+- **Ayarlar → IPTV hesabı → Hesaptan çık**, liste bilgilerini ve saklanan listeleri siler.
 - **Bir profili silmek**, o profilin tercihlerini, ilerlemesini, listesini ve kanal seçimlerini siler.
 - **Velvo'yu kaldırmak**, uygulamanın sakladığı her şeyi siler.
 

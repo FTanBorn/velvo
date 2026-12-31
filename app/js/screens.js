@@ -10,7 +10,16 @@
   // ---------------------------------------------------------------- kart ve satır yapıcıları
 
   function metaLine(it) {
+    if (it.note) return it.note;
     return [it.year, it.rating ? '★ ' + it.rating : ''].filter(function (x) { return x; }).join('  ·  ');
+  }
+
+  // Dizi afişinde bu profilin izleme durumu: bitti işareti ya da ilerleme çubuğu
+  function seenMark(id) {
+    var w = A.watched.summary(id);
+    if (!w) return '';
+    if (w.total && w.done >= w.total) return '<span class="seen">' + A.icon.check + '</span>';
+    return '<span class="wbar"><i style="width:' + (w.total ? Math.max(4, Math.round(w.done / w.total * 100)) : 10) + '%"></i></span>';
   }
 
   function posterCard(it, key, small) {
@@ -20,7 +29,7 @@
       '<div class="im"' + (src ? ' data-bg="' + esc(src) + '"' : '') + '>' +
       (src ? '' : '<div class="ni nt">' + esc(it.title) + '</div>') +
       (it.rank ? '<span class="rank">' + esc(it.rank) + '</span>' : '') +
-      (plat ? '<span class="plat">' + esc(plat) + '</span>' : '') + '</div>' +
+      (plat ? '<span class="plat">' + esc(plat) + '</span>' : '') + (it.type === 'series' ? seenMark(it.id) : '') + '</div>' +
       '<div class="pt nt">' + esc(it.title) + '</div><div class="pm">' + esc(metaLine(it)) + '</div>');
     return A.fc(e, key, function () { A.openItem(it); });
   }
@@ -53,6 +62,62 @@
     return row;
   }
 
+  // Sanal ızgara: yalnızca ekranda görünen satırlar (ve ikişer fazlası) DOM'da durur.
+  // Böylece binlerce içerikli kategori tam gösterilir, afişler bellekte birikmez.
+  function vgrid(grid, count, cols, make) {
+    var vt = A.parentWith(grid, 'vtrack'), vs = vt.parentNode, live = {}, rows = Math.ceil(count / cols);
+    grid.innerHTML = '';
+    grid.style.position = 'relative';
+    var probe = make(0);
+    grid.appendChild(probe);
+    var cs = window.getComputedStyle(probe);
+    var rowH = probe.offsetHeight + (parseFloat(cs.marginBottom) || 0), colW = probe.offsetWidth + (parseFloat(cs.marginRight) || 0);
+    grid.innerHTML = '';
+    grid.style.height = rows * rowH + 'px';
+    var top = grid.offsetTop, viewH = vs.clientHeight;
+
+    var g = {
+      update: function (off) {
+        var from = Math.max(0, Math.floor((-off - top) / rowH) - 2), to = Math.min(rows - 1, Math.floor((viewH - off - top) / rowH) + 2);
+        Object.keys(live).forEach(function (r) {
+          if (+r >= from && +r <= to) return;
+          live[r].forEach(function (e) { grid.removeChild(e); });
+          delete live[r];
+        });
+        for (var r = from; r <= to; r++) {
+          if (live[r]) continue;
+          live[r] = [];
+          for (var i = r * cols; i < Math.min(count, (r + 1) * cols); i++) {
+            var e = make(i);
+            e.style.position = 'absolute';
+            e.style.left = (i % cols) * colW + 'px';
+            e.style.top = r * rowH + 'px';
+            grid.appendChild(e);
+            live[r].push(e);
+          }
+        }
+      },
+      // i. öğeyi ekrana getirip odaklar
+      focus: function (i) {
+        var r = Math.floor(i / cols), y = top + r * rowH;
+        vt._off = y + rowH <= viewH - 40 ? 0 : 300 - y;
+        vt.style.transform = 'translateY(' + vt._off + 'px)';
+        g.update(vt._off);
+        F.set(live[r][i % cols]);
+      },
+      // Satırları yeniden çizer; kaydırma yerinde kalır, i verilirse o öğe odakta kalır
+      refresh: function (i) {
+        Object.keys(live).forEach(function (r) { live[r].forEach(function (e) { grid.removeChild(e); }); delete live[r]; });
+        g.update(vt._off || 0);
+        var row = i != null && live[Math.floor(i / cols)];
+        if (row) F.set(row[i % cols], { noScroll: true });
+      }
+    };
+    vt._grid = g;
+    g.update(vt._off || 0);
+    return g;
+  }
+
   function loadingEl(text) {
     return h('div', 'loading', '<div class="spinner"></div>' + esc(text || 'Yükleniyor…'));
   }
@@ -61,7 +126,7 @@
 
   A.openItem = function (it) {
     if (it.type === 'live') { A.playLive(it); return; }
-    R.go('detail', { type: it.type, id: it.id, item: it });
+    R.go(it.type === 'series' ? 'show' : 'detail', { type: it.type, id: it.id, item: it });
   };
 
   A.playMovie = function (m, resume) {
@@ -363,35 +428,72 @@
           if (!A.alive(entry)) return;
           var conf = A.homeRows();
           var holders = conf.map(function () { var d = h('div'); rows.appendChild(d); return d; });
-          var next = 0;
-          (function loadNext() {
-            if (next >= conf.length || !A.alive(entry)) {
-              // vitrine uygun (arka plan görselli) içerik yoksa boşluğu kapat; rafları yukarı al
-              if (!hero.items.length) { A.$('.hero-space', el).style.height = '90px'; bg.style.backgroundImage = ''; }
-              giveFocus();
+          var pools = [], settled = 0, next = 0, shownIds = [];
+
+          function rowItems(rc, raw) {
+            return (rc.keepOrder ? raw : A.newest(raw)).slice(0, 30).map(function (x) {
+              var it = A.toItem[rc.type](x);
+              it.catName = rc.cat.name;
+              return it;
+            });
+          }
+          function drawRow(i, raw) {
+            var rc = conf[i], list = rowItems(rc, raw), ids = list.map(function (it) { return it.id; }).join();
+            if (!list.length || shownIds[i] === ids) return list;
+            shownIds[i] = ids;
+            holders[i].innerHTML = '';
+            holders[i].appendChild(rowEl(rc.cat.name, list.map(function (it) { return posterCard(it, rc.cat.id + '-' + it.id); }), null, true));
+            return list;
+          }
+          // Vitrin, sıradaki ilk uygun dizi rafından seçilir; ondan önceki raflar yüklenmeden karar verilmez
+          function pickHero() {
+            if (hero.items.length) return;
+            for (var i = 0; i < conf.length; i++) {
+              if (conf[i].type !== 'series') continue;
+              if (!pools[i]) return;
+              if (!pools[i].length) continue;
+              var pool = pools[i];
+              for (var j = pool.length - 1; j > 0; j--) { var r = Math.floor(Math.random() * (j + 1)), tmp = pool[j]; pool[j] = pool[r]; pool[r] = tmp; }
+              hero.items = pool.slice(0, 5);
+              showHero(0);
+              if (!focusGiven && !restore) { focusGiven = true; if (!F.cur) F.set(F.byKey('hero-play')); } // kullanıcı menüdeyse odağı çekme
               return;
             }
-            var rc = conf[next], holder = holders[next++];
-            A.loadList(rc.type, rc.cat.id, function (err2, list) {
+          }
+          function finish() {
+            // vitrine uygun (arka plan görselli) içerik yoksa boşluğu kapat; rafları yukarı al
+            if (!hero.items.length) { A.$('.hero-space', el).style.height = '90px'; bg.style.backgroundImage = ''; }
+            giveFocus();
+          }
+          function loadNext() {
+            if (next >= conf.length) return;
+            var i = next++, rc = conf[i];
+            A.loadRaw(rc.type, rc.cat.id, function (err2, raw) {
               if (!A.alive(entry)) return;
-              if (!err2 && list && list.length) {
-                if (!rc.keepOrder) list = list.slice().sort(function (a, b) { return b.added - a.added; });
-                list = list.slice(0, 30);
-                list.forEach(function (it) { it.catName = rc.cat.name; });
-                holder.appendChild(rowEl(rc.cat.name, list.map(function (it) { return posterCard(it, rc.cat.id + '-' + it.id); }), null, true));
-                if (rc.type === 'series' && !hero.items.length) {
-                  var pool = list.filter(function (s) { return s.backdrop; }).slice(0, 15);
-                  for (var j = pool.length - 1; j > 0; j--) { var r = Math.floor(Math.random() * (j + 1)), tmp = pool[j]; pool[j] = pool[r]; pool[r] = tmp; }
-                  hero.items = pool.slice(0, 5);
-                  showHero(0);
-                  if (!focusGiven && !restore) { focusGiven = true; F.set(F.byKey('hero-play')); }
-                }
-                A.lazy();
-              }
-              if (next === 1 && !restore && !hero.items.length) giveFocus();
-              loadNext();
+              var list = err2 ? [] : drawRow(i, raw);
+              pools[i] = rc.type === 'series' ? list.filter(function (x) { return x.backdrop; }).slice(0, 15) : [];
+              pickHero();
+              A.lazy();
+              if (restore && F.byKey(entry.focusKey)) giveFocus();
+              if (i === 0 && !restore && rc.type !== 'series' && list.length) giveFocus();
+              settled++;
+              if (settled === conf.length) finish(); else loadNext();
             });
-          })();
+          }
+          if (!conf.length) finish();
+          // raflar üçer üçer yüklenir
+          for (var n = 0; n < 3; n++) loadNext();
+
+          // Arka planda yenilenen raf, kullanıcı o rafta gezinmiyorsa yerinde güncellenir
+          A.onRefresh = function (params) {
+            if (!A.alive(entry)) return;
+            conf.forEach(function (rc, i) {
+              if (!A.sameList(params, rc.type, rc.cat.id) || (F.cur && holders[i].contains(F.cur))) return;
+              A.loadRaw(rc.type, rc.cat.id, function (e3, raw) {
+                if (!e3 && A.alive(entry) && !(F.cur && holders[i].contains(F.cur))) { drawRow(i, raw); A.lazy(); }
+              });
+            });
+          };
         });
       });
 
@@ -461,24 +563,15 @@
         A.lazy();
       }
 
-      if (p.type === 'movie') {
-        A.api({ action: 'get_vod_info', vod_id: p.id }, function (err, d) {
-          if (!A.alive(entry)) return;
-          if (err || !d || !d.info) { body.innerHTML = '<div class="empty" style="padding:200px 110px">Bilgi alınamadı: ' + esc(err || '') + '</div>'; done(); return; }
-          renderMovie(d);
-          done();
-        });
-      } else {
-        A.api({ action: 'get_series_info', series_id: p.id }, function (err, d) {
-          if (!A.alive(entry)) return;
-          if (err || !d) { body.innerHTML = '<div class="empty" style="padding:200px 110px">Bilgi alınamadı: ' + esc(err || '') + '</div>'; done(); return; }
-          renderSeries(d);
-          done();
-        });
-      }
+      A.api({ action: 'get_vod_info', vod_id: p.id }, function (err, d) {
+        if (!A.alive(entry)) return;
+        if (err || !d || !d.info) body.innerHTML = '<div class="empty" style="padding:200px 110px">Bilgi alınamadı: ' + esc(err || '') + '</div>';
+        else renderMovie(d);
+        done();
+      });
 
       function head(title, metaParts, badges, plot, extra) {
-        return '<div style="position:absolute; left:110px; top:64px; font-size:26px; color:#c9cdd4">' + A.icon.back + ' ' + (base.catName ? '<span class="nt">' + esc(base.catName) + '</span>' : esc(p.type === 'movie' ? 'Filmler' : 'Diziler')) + '</div>' +
+        return '<div style="position:absolute; left:110px; top:64px; font-size:26px; color:#c9cdd4">' + A.icon.back + ' ' + (base.catName ? '<span class="nt">' + esc(base.catName) + '</span>' : 'Filmler') + '</div>' +
           '<div style="position:absolute; left:110px; top:130px; width:1150px;">' +
           '<h1 class="t-hero clamp2 nt">' + esc(title) + '</h1>' +
           '<div class="meta" style="margin:22px 0 18px">' + metaParts.filter(Boolean).map(function (x) { return x.nt ? '<span class="nt">' + esc(x.nt) + '</span>' : esc(x); }).join('<span class="sep"></span>') + '</div>' +
@@ -513,9 +606,9 @@
         // benzer içerikler: aynı kategoriden
         var catId = md.category_id || base.cat;
         if (catId) {
-          A.loadList('movie', catId, function (err, list) {
+          A.loadRaw('movie', catId, function (err, list) {
             if (err || !A.alive(entry) || !list) return;
-            var sim = list.filter(function (x) { return String(x.id) !== String(it.id); }).sort(function (a, b) { return b.added - a.added; }).slice(0, 20);
+            var sim = A.newest(list).slice(0, 21).filter(function (x) { return String(x.stream_id) !== String(it.id); }).slice(0, 20).map(A.toItem.movie);
             if (!sim.length) return;
             sim.forEach(function (x) { x.catName = base.catName; });
             A.$('.similar', body).appendChild(rowEl('Benzer içerikler', sim.map(function (x) { return posterCard(x, 'sim-' + x.id, true); })));
@@ -523,80 +616,188 @@
           });
         }
       }
+    }
+  };
 
-      function renderSeries(d) {
-        var info = d.info || {}, q = A.seriesQueue(d);
-        var c = A.clean(info.name || base.title);
+  // ---------------------------------------------------------------- dizi: sezonlar, bölümler ve izleme durumu
+
+  A.screens.show = {
+    onKey: function (k, e, entry) {
+      if (k === A.KEY.GREEN && entry.toggleSeen) { entry.toggleSeen(); return true; }
+      return false;
+    },
+    render: function (el, p, entry, restore) {
+      var base = p.item || {};
+      entry.waitFocus = true;
+      entry.toggleSeen = null;
+      el.innerHTML = '<div class="bgimg"></div><div class="show-scrim"></div>';
+      el.appendChild(loadingEl());
+      var bg = A.$('.bgimg', el);
+      if (base.backdrop) bg.style.backgroundImage = 'url("' + A.img(base.backdrop, 'w1280') + '")';
+
+      A.api({ action: 'get_series_info', series_id: p.id }, function (err, d) {
+        if (!A.alive(entry)) return;
+        var l = A.$('.loading', el), q = err || !d ? [] : A.seriesQueue(d);
+        l.parentNode.removeChild(l);
+        if (!q.length) {
+          el.appendChild(h('div', 'empty', esc(err || !d ? 'Bilgi alınamadı: ' + (err || '') : 'Bu dizide bölüm bulunamadı'))).style.padding = '200px 110px';
+          return;
+        }
+        draw(d, q);
+      });
+
+      function draw(d, q) {
+        var info = d.info || {}, c = A.clean(info.name || base.title);
         var s = A.extend({}, base, { type: 'series', id: p.id, title: c.title || base.title, poster: info.cover || base.poster,
           backdrop: (info.backdrop_path || [])[0] || base.backdrop, year: String(info.releaseDate || base.year || '').slice(0, 4),
           rating: info.rating && +info.rating ? (+info.rating).toFixed(1) : base.rating, badges: c.badges.length ? c.badges : (base.badges || []) });
         if (s.backdrop) bg.style.backgroundImage = 'url("' + A.img(s.backdrop, 'w1280') + '")';
-        var seasons = [];
-        q.forEach(function (e) { if (seasons.indexOf(e.season) < 0) seasons.push(e.season); });
-        var badges = s.badges.slice();
-        var res = q[0] && A.resBadge(q[0].res);
+
+        var seasons = [], bySeason = {};
+        q.forEach(function (e) {
+          if (!bySeason[e.season]) { bySeason[e.season] = []; seasons.push(e.season); }
+          bySeason[e.season].push(e);
+        });
+        var badges = s.badges.slice(), res = A.resBadge(q[0].res);
         if (res) badges.push(res);
-        var extra = info.cast ? '<p class="muted clamp2" style="font-size:24px; margin:10px 0 0">Oyuncular: <span class="nt">' + esc(info.cast) + '</span></p>' : '';
-        body.innerHTML = head(s.title, [s.year, seasons.length + ' sezon', info.genre ? { nt: info.genre } : '', s.rating ? '★ ' + s.rating : ''], badges, info.plot, extra) +
-          '<div class="eparea" style="position:absolute; left:110px; top:800px; width:1810px;"></div>';
-        var pr = A.progress.get('s' + s.id);
-        var cont = null;
-        if (pr) for (var k = 0; k < q.length; k++) if (String(q[k].id) === String(pr.epId)) cont = q[k];
-        var first = q[0];
-        var btns = A.$('.dbtns', body);
-        if (cont) {
-          btns.appendChild(btn(A.icon.play, 'Devam et · ' + cont.season + '. Sezon ' + cont.num + '. Bölüm', 'd-play', function () { A.playSeries(s, cont.id, false, d); }, 'acc'));
-          btns.appendChild(btn(A.icon.replay, 'Baştan izle', 'd-restart', function () { A.playSeries(s, first.id, true, d); }));
-        } else if (first) {
-          btns.appendChild(btn(A.icon.play, 'İzle · ' + first.season + '. Sezon ' + first.num + '. Bölüm', 'd-play', function () { A.playSeries(s, first.id, false, d); }, 'acc'));
+
+        var st = A.watched.view(s, q), up = A.watched.next(s, q, st);
+        var cur = up.ep.season, eps = [], g = null, segTimer = null;
+
+        var left = h('div', 'show-info col',
+          '<div class="crumb">' + A.icon.back + ' ' + (base.catName ? '<span class="nt">' + esc(base.catName) + '</span>' : 'Diziler') + '</div>' +
+          '<h1 class="show-title clamp2 nt">' + esc(s.title) + '</h1>' +
+          '<div class="meta show-meta">' + [esc(s.year), seasons.length + ' sezon', info.genre ? '<span class="nt">' + esc(info.genre) + '</span>' : '', s.rating ? '★ ' + esc(s.rating) : '']
+            .filter(Boolean).join('<span class="sep"></span>') + '</div>' +
+          '<div class="badges">' + badges.map(function (b) { return '<span class="badge">' + esc(b) + '</span>'; }).join('') + '<span class="langbox"></span></div>' +
+          '<p class="plot clamp4 nt">' + esc(info.plot || '') + '</p>' +
+          '<div class="show-prog"></div><div class="show-btns"></div>');
+        var right = h('div', 'show-eps col',
+          '<div class="seasons"><div class="hs mem"><div class="track"></div></div></div>' +
+          '<div class="show-sum"><span class="txt"></span><span class="hint"><i></i><span>İzlendi / izlenmedi</span></span></div>' +
+          '<div class="vs" data-toppad="14"><div class="vtrack"><div class="grid"></div></div></div>');
+        el.appendChild(left);
+        el.appendChild(right);
+        var btns = A.$('.show-btns', left), prog = A.$('.show-prog', left), track = A.$('.track', right), grid = A.$('.grid', right), sum = A.$('.show-sum .txt', right);
+
+        function seenIn(list) { return list.filter(function (e) { return st.seen[e.id]; }).length; }
+
+        // ---- sol sütun
+        function toEpisodes() {
+          var i = 0;
+          eps.forEach(function (e, n) { if (e.id === up.ep.id) i = n; });
+          g.focus(i);
         }
-        if (info.youtube_trailer) btns.appendChild(trailerBtn(info.youtube_trailer));
-        btns.appendChild(favBtn(s));
-        var target = cont || first;
-        if (target) addLangBadges(A.$('.langbox', body), A.streamUrl('series', target.id, target.ext), target.ext);
+        function add(row, b) {
+          b.onnav = function (dir) {
+            if (dir !== 'right' || b.nextElementSibling) return false;
+            toEpisodes();
+            return true;
+          };
+          row.appendChild(b);
+        }
+        function drawLeft() {
+          var key = F.cur && left.contains(F.cur) && F.cur.getAttribute('data-key');
+          prog.innerHTML = '<div class="n">' + (st.count >= q.length ? 'Tüm bölümler izlendi' : st.count ? st.count + ' / ' + q.length + ' bölüm izlendi' : q.length + ' bölüm') + '</div>' +
+            '<div class="bar"><i style="width:' + Math.round(st.count / q.length * 100) + '%"></i></div>';
+          btns.innerHTML = '';
+          var r1 = h('div'), r2 = h('div'), r3 = h('div');
+          var no = up.ep.season + '. Sezon ' + up.ep.num + '. Bölüm';
+          add(r1, up.state === 'done'
+            ? btn(A.icon.replay, 'Baştan izle', 'd-play', function () { A.playSeries(s, q[0].id, true, d); }, 'acc wide')
+            : btn(A.icon.play, (up.state === 'cont' ? 'Devam et · ' : 'İzle · ') + no, 'd-play', function () { A.playSeries(s, up.ep.id, false, d); }, 'acc wide'));
+          add(r2, favBtn(s));
+          if (info.youtube_trailer) add(r2, trailerBtn(info.youtube_trailer));
+          if (up.state === 'cont') add(r2, btn(A.icon.replay, 'Baştan izle', 'd-restart', function () { A.playSeries(s, q[0].id, true, d); }));
+          var all = seenIn(eps) === eps.length;
+          add(r3, btn(A.icon.check, all ? 'Sezonu izlenmedi yap' : 'Sezonu izlendi yap', 'd-season', function () { setSeen(eps, !all); }, 'wide'));
+          [r1, r2, r3].forEach(function (r) { btns.appendChild(r); });
+          if (key) F.set(F.byKey(key) || F.byKey('d-play'));
+        }
 
-        // sezon sekmeleri + bölümler
-        var area = A.$('.eparea', body);
-        var seg = h('div', 'seg mem');
-        var epHolder = h('div', 'row mem', '');
-        epHolder.style.marginTop = '24px';
-        epHolder.style.height = '220px';
-        area.appendChild(seg);
-        area.appendChild(epHolder);
-        var curSeason = target ? target.season : seasons[0], segTimer = null;
-
-        function showSeason(sn) {
-          curSeason = sn;
-          A.$$('span', seg).forEach(function (x) { x.classList.toggle('on', +x.getAttribute('data-s') === sn); });
-          var eps = q.filter(function (e) { return e.season === sn; });
-          var hs = h('div', 'hs'), track = h('div', 'track');
-          eps.forEach(function (e) {
-            var ep = A.progress.get('e' + e.id);
-            var pct = ep && ep.dur ? Math.round(ep.t / ep.dur * 100) : 0;
-            // bölüm görseli yoksa dizinin yatay görseli
-            var img = A.img(e.img, 'w185') || A.img(s.backdrop, 'w300');
-            var card = h('div', 'ep',
-              '<div class="im"' + (img ? ' data-bg="' + esc(img) + '"' : '') + '></div><div class="tx">' +
-              '<div class="tt nt">' + e.num + '. ' + esc(e.title) + '</div><div class="du">' + esc(A.fmtDuration(e.durSec || e.dur)) + '</div>' +
-              '<div class="pl clamp2 nt">' + esc(e.plot || '') + '</div></div>' +
-              (pct >= 95 ? '<span class="done">' + A.icon.check + '</span>' : '') +
-              (pct > 0 && pct < 95 ? '<span class="bar"><i style="width:' + pct + '%"></i></span>' : ''));
-            A.fc(card, 'ep-' + e.id, function () { A.playSeries(s, e.id, false, d); });
-            track.appendChild(card);
+        // ---- sağ sütun: sezonlar
+        function drawSeasons() {
+          seasons.forEach(function (sn, i) {
+            var list = bySeason[sn], n = seenIn(list), e = track.children[i];
+            var html = '<b>' + (sn === 0 ? 'Özel' : 'Sezon ' + sn) + '</b><small>' + (n === list.length ? A.icon.check : n + ' / ' + list.length) + '</small>' +
+              '<span class="sbar"><i style="width:' + Math.round(n / list.length * 100) + '%"></i></span>';
+            if (e) { e.innerHTML = html; } else {
+              e = h('div', 'season', html);
+              A.fc(e, 'season-' + sn, function () { showSeason(sn); g.focus(0); });
+              e.onfocusx = function () { clearTimeout(segTimer); segTimer = setTimeout(function () { if (A.alive(entry)) showSeason(sn); }, 300); };
+              e.onblurx = function () { clearTimeout(segTimer); };
+              e.onnav = function (dir) {
+                if (dir === 'down') { showSeason(sn); return false; }
+                if (dir === 'left' && i === 0) { F.set(F.byKey('d-play')); return true; }
+                return dir === 'right' && i === seasons.length - 1;
+              };
+              track.appendChild(e);
+            }
+            e.classList.toggle('full', n === list.length);
+            e.classList.toggle('on', sn === cur);
+            if (sn === cur) A.$('.seasons .mem', right)._last = e; // bölümlerden yukarı çıkınca açık sezona dön
           });
-          hs.appendChild(track);
-          epHolder.innerHTML = '';
-          epHolder.appendChild(hs);
+          var k = seenIn(eps);
+          sum.textContent = k === eps.length ? 'Bu sezonun tamamı izlendi' : k ? 'Bu sezonda ' + k + ' / ' + eps.length + ' bölüm izlendi' : 'Bu sezonda ' + eps.length + ' bölüm';
+        }
+
+        // ---- sağ sütun: bölümler
+        function epCard(i) {
+          var e = eps[i], seen = st.seen[e.id], pct = st.pct[e.id];
+          var img = A.img(e.img, 'w300') || A.img(s.backdrop, 'w300');
+          var isNext = e.id === up.ep.id && up.state !== 'done';
+          var card = h('div', 'epr' + (seen ? ' seen' : ''),
+            '<div class="im"' + (img ? ' data-bg="' + esc(img) + '"' : '') + '>' + (pct ? '<span class="wbar"><i style="width:' + pct + '%"></i></span>' : '') + '</div>' +
+            '<div class="tx"><div class="tt nt">' + e.num + '. ' + esc(e.title || A.t('Bölüm ' + e.num)) + '</div>' +
+            '<div class="du">' + [A.fmtDuration(e.durSec || e.dur), pct ? 'Kalan ' + A.fmtDuration(st.left[e.id]) : ''].filter(Boolean).map(function (x) { return '<span>' + esc(x) + '</span>'; }).join('<span class="sep"></span>') + '</div>' +
+            '<div class="pl clamp2 nt">' + esc(e.plot || '') + '</div></div>' +
+            '<div class="stt">' + (seen ? '<span class="ok">' + A.icon.check + '<span>İzlendi</span></span>' : isNext ? '<span class="up">Sıradaki</span>' : '') + '</div>');
+          return A.fc(card, 'ep-' + e.id, function () { A.playSeries(s, e.id, false, d); }, {
+            epi: i,
+            onnav: function (dir) { if (dir === 'left') { F.set(F.byKey('d-play')); return true; } return dir === 'right'; }
+          });
+        }
+        function showSeason(sn, force) {
+          if (sn === cur && g && !force) return;
+          cur = sn;
+          eps = bySeason[sn];
+          grid.parentNode._off = 0;
+          grid.parentNode.style.transform = 'translateY(0)';
+          g = vgrid(grid, eps.length, 1, epCard);
+          drawSeasons();
+          drawLeft();
           A.lazy();
         }
-        seasons.forEach(function (sn) {
-          var sp = h('span', '', sn === 0 ? 'Özel' : 'Sezon ' + sn);
-          sp.setAttribute('data-s', sn);
-          A.fc(sp, 'season-' + sn, function () { showSeason(sn); });
-          sp.onfocusx = function () { clearTimeout(segTimer); segTimer = setTimeout(function () { if (sn !== curSeason) showSeason(sn); }, 300); };
-          seg.appendChild(sp);
-        });
-        showSeason(curSeason);
+
+        // ---- izlendi işaretleme
+        function setSeen(list, on) {
+          A.watched.mark(s, q, list.map(function (e) { return e.id; }), on);
+          st = A.watched.view(s, q);
+          up = A.watched.next(s, q, st);
+          // ana sayfadaki "Kaldığın yerden devam et" kaydını da sıradaki bölüme taşı
+          var pr = A.progress.get('s' + s.id);
+          if (pr && (String(pr.epId) !== String(up.ep.id) || !!pr.hidden !== (up.state === 'done'))) {
+            A.progress.put('s' + s.id, up.state === 'done' ? { hidden: true }
+              : { epId: up.ep.id, season: up.ep.season, epNum: up.ep.num, epTitle: up.ep.title, ext: up.ep.ext, t: 0, dur: 0, hidden: false });
+          }
+          var i = F.cur && F.cur.epi;
+          g.refresh(i);
+          drawSeasons();
+          drawLeft();
+          A.lazy();
+        }
+        entry.toggleSeen = function () {
+          var f = F.cur, k = f && f.getAttribute('data-key') || '';
+          if (f && f.epi != null) { var e = eps[f.epi]; setSeen([e], !st.seen[e.id]); }
+          else if (k.indexOf('season-') === 0) { showSeason(+k.slice(7)); setSeen(eps, seenIn(eps) !== eps.length); }
+        };
+
+        showSeason(cur, true);
+        addLangBadges(A.$('.langbox', left), A.streamUrl('series', up.ep.id, up.ep.ext), up.ep.ext);
+        // Oynatıcıdan dönünce sıradaki bölüme, ilk açılışta oynat düğmesine odaklan
+        if (restore && /^ep-/.test(entry.focusKey || '')) toEpisodes();
+        else A.restoreFocus(entry, restore);
+        if (!F.cur || !F.cur.offsetParent) F.set(F.byKey('d-play'));
       }
     }
   };
@@ -613,15 +814,15 @@
 
   function browse(type, railKey) {
     return {
-      rail: true, railKey: railKey,
+      rail: true, railKey: railKey, remember: true,
       render: function (el, p, entry, restore) {
         entry.waitFocus = true;
         entry.state = entry.state || {};
         el.innerHTML = '<div class="side"><h2 class="t-l">' + { movie: 'Filmler', series: 'Diziler', live: 'Canlı TV' }[type] + '</h2>' +
-          '<div class="vs" style="left:0; top:150px; width:440px; height:930px;" data-toppad="20"><div class="vtrack cats nt"></div></div></div>' +
+          '<div class="vs" style="left:0; top:150px; width:440px; height:930px;" data-toppad="20"><div class="vtrack cats vlist nt"></div></div></div>' +
           '<div class="vs" style="left:580px; top:0; width:1340px; height:1080px;" data-toppad="60"><div class="vtrack" style="padding-left:20px"><div class="gtitle t-l nt" style="margin:60px 0 30px"></div><div class="grid"></div></div></div>';
         var catsBox = A.$('.cats', el), grid = A.$('.grid', el), gtitle = A.$('.gtitle', el);
-        var timer = null, shown = null;
+        var mine = [], timer = null, shown = null, enter = false; // enter: liste dolunca içine geç
 
         function showCat(c) {
           if (shown === c.id) return;
@@ -629,48 +830,99 @@
           entry.state.cat = c.id;
           A.$$('.cat', catsBox).forEach(function (x) { x.classList.toggle('on', x.getAttribute('data-id') === String(c.id)); });
           gtitle.textContent = c.name;
-          grid.innerHTML = '<div class="empty">Yükleniyor…</div>';
-          A.$('.vtrack', grid.parentNode.parentNode)._off = 0;
+          if (c.mine) { fill(c, mine, true); return; }
+          message('Yükleniyor…');
+          grid.parentNode._off = 0;
           grid.parentNode.style.transform = 'translateY(0)';
-          A.loadList(type, c.id, function (err, list) {
+          A.loadRaw(type, c.id, function (err, raw) {
             if (!A.alive(entry) || shown !== c.id) return;
-            grid.innerHTML = '';
-            if (err) { grid.innerHTML = '<div class="empty">Yüklenemedi: ' + esc(err) + '</div>'; return; }
-            if (type !== 'live') list = list.slice().sort(function (a, b) { return b.added - a.added; });
-            var total = list.length;
-            list = list.slice(0, type === 'live' ? 400 : 240);
-            list.forEach(function (it, i) {
-              it.catName = c.name;
-              if (type === 'live') {
-                var logo = A.img(it.poster, 'w92') ? '<span class="lg" data-bg="' + esc(it.poster) + '"></span>' : '<span class="lg ini nt">' + esc(chInitials(it.title)) + '</span>';
-                var row = h('div', 'chrow', logo + '<span class="nm nt">' + esc(it.title) + '</span>');
-                row.style.width = '1240px';
-                A.fc(row, 'g' + it.id, function () { A.playLive(it, list); });
-                grid.appendChild(row);
-              } else {
-                grid.appendChild(posterCard(it, 'g' + it.id, true));
-              }
-            });
-            if (!list.length) grid.innerHTML = '<div class="empty">Bu kategoride içerik yok.</div>';
-            if (total > list.length) grid.appendChild(h('div', 'empty', 'İlk ' + list.length + ' / ' + total + ' gösteriliyor · tamamı için Ara'));
-            A.lazy();
-            if (restore && entry.focusKey && entry.focusKey.charAt(0) === 'g') { var e = F.byKey(entry.focusKey); if (e) F.set(e); restore = false; }
+            if (err) { message('Yüklenemedi: ' + err); return; }
+            fill(c, raw);
           });
         }
+
+        function message(text) {
+          grid.parentNode._grid = null;
+          grid.style.height = '';
+          grid.innerHTML = '<div class="empty">' + esc(text) + '</div>';
+        }
+
+        function fill(c, raw, ready) {
+          if (!raw.length) { message('Bu kategoride içerik yok.'); return; }
+          var list = ready ? raw : type === 'live' ? raw.map(A.toItem.live) : A.newest(raw), g;
+          if (type === 'live') {
+            list.forEach(function (it) { it.catName = c.name; });
+            g = vgrid(grid, list.length, 1, function (i) {
+              var it = list[i];
+              var logo = A.img(it.poster, 'w92') ? '<span class="lg" data-bg="' + esc(it.poster) + '"></span>' : '<span class="lg ini nt">' + esc(chInitials(it.title)) + '</span>';
+              var row = h('div', 'chrow', logo + '<span class="nm nt">' + esc(it.title) + '</span>');
+              row.style.width = '1240px';
+              return A.fc(row, 'g' + it.id, function () { A.playLive(it, list); });
+            });
+          } else {
+            g = vgrid(grid, list.length, 6, function (i) {
+              var it = ready ? list[i] : A.toItem[type](list[i]);
+              it.catName = c.name;
+              return posterCard(it, 'g' + it.id, true);
+            });
+          }
+          A.lazy();
+          if (enter) { enter = false; g.focus(0); return; }
+          if (restore && entry.focusKey && entry.focusKey.charAt(0) === 'g') {
+            restore = false;
+            var at = 0;
+            for (var i = 0; i < list.length; i++) if ('g' + (type === 'live' || ready ? list[i].id : list[i].stream_id || list[i].series_id) === entry.focusKey) { at = i; break; }
+            g.focus(at);
+          }
+        }
+
+        // Açık kategori arka planda yenilendiyse, kullanıcı listede gezinmiyorken güncelle
+        A.onRefresh = function (params) {
+          if (!A.alive(entry) || !A.sameList(params, type, shown) || (F.cur && grid.contains(F.cur))) return;
+          var id = shown;
+          A.loadCats(type, function (e1, cats) {
+            var c = (cats || []).filter(function (x) { return x.id === id; })[0];
+            if (c) A.loadRaw(type, id, function (e2, raw) {
+              if (!e2 && A.alive(entry) && shown === id && !(F.cur && grid.contains(F.cur))) fill(c, raw);
+            });
+          });
+        };
 
         A.loadCats(type, function (err, cats) {
           if (!A.alive(entry)) return;
           if (err) { catsBox.innerHTML = '<div class="empty" style="padding:30px">Kategoriler alınamadı</div>'; return; }
+          var real = cats[0];
+          // Diziler: bu profilin izledikleri en üstte
+          if (type === 'series') {
+            mine = A.watched.series();
+            mine.forEach(function (it) {
+              var w = A.watched.summary(it.id);
+              it.note = !w ? A.t('Başlandı') : w.total && w.done >= w.total ? A.t('Tamamlandı') : A.t(w.done + (w.total ? ' / ' + w.total : '') + ' izlendi');
+            });
+            if (mine.length) cats = [{ id: '__mine', name: A.t('İzlediklerim'), mine: true }].concat(cats);
+          }
           cats.forEach(function (c) {
             var e = h('div', 'cat', esc(c.name));
             e.setAttribute('data-id', c.id);
-            A.fc(e, 'cat-' + c.id, function () { showCat(c); F.move('right'); });
-            e.onfocusx = function () { clearTimeout(timer); timer = setTimeout(function () { showCat(c); }, 350); };
+            // Listeye geçiş: başka kategori açıksa önce bunu aç, dolunca ilk öğeye odaklan
+            var go = function () {
+              clearTimeout(timer);
+              enter = true;
+              showCat(c);
+              if (enter && grid.querySelector('.fc')) { enter = false; F.move('right', true); }
+              return true;
+            };
+            A.fc(e, 'cat-' + c.id, go);
+            e.onnav = function (d) { return d === 'right' ? go() : false; };
+            e.onfocusx = function () { enter = false; clearTimeout(timer); timer = setTimeout(function () { if (A.alive(entry)) showCat(c); }, 350); };
+            e.onblurx = function () { enter = false; clearTimeout(timer); };
             catsBox.appendChild(e);
           });
-          var start = cats.filter(function (c) { return String(c.id) === String(entry.state.cat); })[0] || cats[0];
+          var start = cats.filter(function (c) { return String(c.id) === String(entry.state.cat); })[0] || real;
+          var toGrid = restore && entry.focusKey && entry.focusKey.charAt(0) === 'g'; // showCat bellekten hemen dolabilir
           if (start) showCat(start);
-          if (restore && entry.focusKey && entry.focusKey.charAt(0) === 'g') return; // ızgara yüklenince odaklanır
+          if (toGrid && start) return; // ızgara yüklenince odaklanır
+          if (F.cur && F.cur.offsetParent !== null) return; // yüklenirken sol menüye geçilmiş
           F.set(F.byKey('cat-' + (start && start.id)) || F.all()[0]);
         });
       }
@@ -696,45 +948,117 @@
 
   // ---------------------------------------------------------------- arama
 
-  var index = null, indexLoading = false, indexWaiters = [];
-  function loadIndex(cb) {
-    if (index) { cb(index); return; }
-    indexWaiters.push(cb);
-    if (indexLoading) return;
-    indexLoading = true;
-    var out = { movie: [], series: [], live: [] }, types = ['movie', 'series', 'live'], i = 0;
+  // Arama dizini: her tür için [aranan ad, id, başlık, yıl, puan, afiş, kategori, uzantı, rozetler, sıra] satırları.
+  // Parça parça hazırlanır (kumanda takılmasın) ve diskte saklanır; günde bir arka planda yenilenir.
+  var IX_TYPES = ['movie', 'series', 'live'], IX_CHUNK = 2000, IX_AGE = 86400000;
+  var index = null, indexLoading = false, indexWaiters = [], indexGen = 0;
+  A.onClear.push(function () { index = null; indexLoading = false; indexWaiters = []; indexGen++; });
+
+  function toRow(t, raw) {
+    var it = A.toItem[t](raw);
+    return [A.norm(it.title), it.id, it.title, it.year || '', it.rating || '', it.poster || '', it.cat, it.ext || '', it.badges || [], it.rank || '', it.backdrop || ''];
+  }
+  function fromRow(t, r) {
+    var cat = (A.cats[t] || []).filter(function (c) { return String(c.id) === String(r[6]); })[0];
+    return { type: t, id: r[1], title: r[2], year: r[3], rating: r[4], poster: r[5], cat: r[6], ext: r[7], badges: r[8], rank: r[9], backdrop: r[10], catName: cat ? cat.name : '' };
+  }
+
+  function setIndex(ix) {
+    index = ix;
+    var w = indexWaiters;
+    indexWaiters = [];
+    w.forEach(function (f) { f(ix); });
+  }
+
+  function buildIndex() {
+    var out = { movie: [], series: [], live: [] }, i = 0, failed = false, g = indexGen;
     (function next() {
-      if (i >= types.length) {
-        index = out;
+      if (g !== indexGen) return;
+      if (i >= IX_TYPES.length) {
         indexLoading = false;
-        indexWaiters.forEach(function (f) { f(index); });
-        indexWaiters = [];
+        if (!failed || !index) setIndex(out); // yenileme yarım kaldıysa eldeki dizin kalsın
+        if (!failed && !A.isM3U()) saveIndex(out);
         return;
       }
-      var t = types[i++];
+      var t = IX_TYPES[i++];
       A.loadCats(t, function () {
-        var names = {};
-        (A.cats[t] || []).forEach(function (c) { names[c.id] = c.name; });
-        A.loadList(t, null, function (err, list) {
-          if (!err && list) out[t] = list.map(function (it) { it.catName = names[it.cat] || ''; return { n: A.norm(it.title), it: it }; });
-          A.dropCache(t === 'movie' ? 'get_vod_streams' : t === 'series' ? 'get_series' : 'get_live_streams');
-          next();
+        A.loadRaw(t, null, function (err, raw) {
+          if (err) { failed = true; next(); return; }
+          var at = 0;
+          (function chunk() {
+            if (g !== indexGen) return;
+            for (var end = Math.min(raw.length, at + 400); at < end; at++) out[t].push(toRow(t, raw[at]));
+            if (at < raw.length) setTimeout(chunk, 0); else { raw = null; next(); }
+          })();
         });
       });
     })();
   }
 
-  function searchIn(list, q) {
+  function saveIndex(ix) {
+    var base = A.acctKey() + '|ix|', stamp = Date.now().toString(36), jobs = [], parts = {}, g = indexGen;
+    IX_TYPES.forEach(function (t) {
+      parts[t] = Math.ceil(ix[t].length / IX_CHUNK);
+      for (var i = 0; i < parts[t]; i++) jobs.push([t, i]);
+    });
+    A.disk.drop(base);
+    (function next() {
+      if (g !== indexGen) return;
+      var j = jobs.shift();
+      if (!j) { A.disk.put(base + 'meta', { stamp: stamp, parts: parts }); return; }
+      A.disk.put(base + stamp + '|' + j[0] + '|' + j[1], ix[j[0]].slice(j[1] * IX_CHUNK, (j[1] + 1) * IX_CHUNK));
+      setTimeout(next, 50);
+    })();
+  }
+
+  function readIndex(cb) {
+    var base = A.acctKey() + '|ix|', out = { movie: [], series: [], live: [] }, jobs = [], g = indexGen;
+    A.disk.get(base + 'meta', function (meta) {
+      if (g !== indexGen) return;
+      if (!meta) { cb(null); return; }
+      IX_TYPES.forEach(function (t) { for (var i = 0; i < meta.v.parts[t]; i++) jobs.push([t, i]); });
+      (function next() {
+        var j = jobs.shift();
+        if (!j) { cb(out, meta.t); return; }
+        A.disk.get(base + meta.v.stamp + '|' + j[0] + '|' + j[1], function (rec) {
+          if (g !== indexGen) return;
+          if (!rec) { cb(null); return; }
+          for (var i = 0; i < rec.v.length; i++) out[j[0]].push(rec.v[i]);
+          next();
+        });
+      })();
+    });
+  }
+
+  function loadIndex(cb) {
+    if (index) { cb(index); return; }
+    indexWaiters.push(cb);
+    if (indexLoading) return;
+    indexLoading = true;
+    if (A.isM3U()) { buildIndex(); return; }
+    var g = indexGen;
+    readIndex(function (ix, t) {
+      if (!ix) { buildIndex(); return; }
+      // kategori adları sonuçlarda görünür
+      A.loadCats('movie', function () { A.loadCats('series', function () { A.loadCats('live', function () {
+        if (g !== indexGen) return;
+        setIndex(ix);
+        if (Date.now() - t > IX_AGE) buildIndex(); else indexLoading = false;
+      }); }); });
+    });
+  }
+
+  function searchIn(t, list, q) {
     var starts = [], words = [], contains = [];
     for (var i = 0; i < list.length; i++) {
-      var n = list[i].n, p = n.indexOf(q);
+      var n = list[i][0], p = n.indexOf(q);
       if (p < 0) continue;
-      if (p === 0) starts.push(list[i].it);
-      else if (n.charAt(p - 1) === ' ') words.push(list[i].it);
-      else contains.push(list[i].it);
+      if (p === 0) starts.push(list[i]);
+      else if (n.charAt(p - 1) === ' ') { if (words.length < 30) words.push(list[i]); }
+      else if (contains.length < 30) contains.push(list[i]);
       if (starts.length >= 30) break;
     }
-    return starts.concat(words, contains).slice(0, 30);
+    return starts.concat(words, contains).slice(0, 30).map(function (r) { return fromRow(t, r); });
   }
 
   A.screens.search = {
@@ -764,7 +1088,7 @@
         loadIndex(function (ix) {
           if (!A.alive(entry) || A.norm(entry.state.q.trim()) !== q) return;
           results.innerHTML = '';
-          var groups = [['Diziler', searchIn(ix.series, q)], ['Filmler', searchIn(ix.movie, q)], ['Canlı TV', searchIn(ix.live, q)]];
+          var groups = [['Diziler', searchIn('series', ix.series, q)], ['Filmler', searchIn('movie', ix.movie, q)], ['Canlı TV', searchIn('live', ix.live, q)]];
           var any = false;
           groups.forEach(function (g) {
             if (!g[1].length) return;
@@ -831,7 +1155,13 @@
       draw();
     }
     draw();
-    A.fc(row, key, function () { shift(1); }, { onnav: function (d) { if (d === 'left' || d === 'right') { shift(d === 'left' ? -1 : 1); return true; } return false; } });
+    A.fc(row, key, function () { shift(1); }, { onnav: function (d) {
+      if (d !== 'left' && d !== 'right') return false;
+      if (d === 'left' && opts[0][0] === get()) return false; // ilk seçenekte sola basınca menüye dön
+      if (d === 'right' && opts[opts.length - 1][0] === get()) return true;
+      shift(d === 'left' ? -1 : 1);
+      return true;
+    } });
     return row;
   }
   function toggleRow(label, hint, get, set, key) {
@@ -868,12 +1198,15 @@
   A.screens.settings = {
     rail: true,
     onKey: function (k) {
-      if ((k === A.KEY.BACK || k === A.KEY.ESC) && sheetClose) { sheetClose(); return true; }
+      if (k !== A.KEY.BACK && k !== A.KEY.ESC) return false;
+      if (sheetClose) { sheetClose(); return true; }
+      // Geri tuşu önce sekme menüsüne döner (değerleri değiştirmeden çıkmak için)
+      if (F.cur && A.parentWith(F.cur, 'panel')) { F.set(A.$('.menu .on', R.top().el)); return true; }
       return false;
     },
     render: function (el, p, entry) {
       entry.state = entry.state || { tab: 'lang' };
-      el.innerHTML = '<div class="side"><h2 class="t-l">Ayarlar</h2><div class="menu" style="padding-top:10px"></div></div>' +
+      el.innerHTML = '<div class="side"><h2 class="t-l">Ayarlar</h2><div class="menu vlist" style="padding-top:10px"></div></div>' +
         '<div class="vs" style="left:640px; top:0; width:1240px; height:1080px;" data-toppad="150"><div class="vtrack" style="padding:60px 40px 80px 0">' +
         '<h2 class="t-l ttl" style="margin:0 0 30px 30px"></h2><div class="panel"></div></div></div>';
       var menu = A.$('.menu', el), panel = A.$('.panel', el), ttl = A.$('.ttl', el), vt = A.$('.vs .vtrack', el);
@@ -1030,7 +1363,7 @@
           acts.appendChild(btn('', 'Hesap bilgilerini düzenle', 'set-edit', function () { R.go('login', { edit: true }); }));
           acts.appendChild(btn('', 'Hesaptan çık', 'set-logout', function () {
             sheet('IPTV hesabından çıkılsın mı?', [
-              ['Evet, çık', function () { A.store.set('iptv_creds', null); A.creds = null; A.clearCache(); R.root('login'); }],
+              ['Evet, çık', function () { A.store.set('iptv_creds', null); A.creds = null; A.clearCache(); A.disk.clear(); R.root('login'); }],
               ['Vazgeç', null]
             ]);
           }));
@@ -1038,7 +1371,7 @@
           panel.appendChild(h('div', 'empty', 'Hesap bilgileri bu TV\'deki tüm profillerde ortak kullanılır.'));
         } else {
           ttl.textContent = 'Hakkında';
-          panel.appendChild(h('div', 'kv', '<div><b>Uygulama</b><span>Velvo · sürüm 1.0</span></div>' +
+          panel.appendChild(h('div', 'kv', '<div><b>Uygulama</b><span>Velvo · sürüm 1.1</span></div>' +
             '<div><b>Not</b><span>Bu uygulama içerik sağlamaz; kendi IPTV hesabınla çalışır.</span></div>' +
             '<div><b>Kaynak kodu</b><span class="nt">github.com/FTanBorn/velvo</span></div>' +
             '<div><b>Lisans</b><span class="nt">GPL-3.0</span></div>' +
@@ -1124,6 +1457,7 @@
             msg.textContent = err ? 'Bağlanamadı: ' + err : mode === 'm3u' ? 'Listede oynatılabilir bir kayıt bulunamadı.' : 'Kullanıcı adı veya şifre hatalı.';
             return;
           }
+          if (old && A.acctKey(old) !== A.acctKey(cr)) A.disk.clear(); // önceki hesabın listeleri kalmasın
           A.store.set('iptv_creds', cr);
           if (edit) { A.toast('Hesap bilgileri kaydedildi'); R.back(); }
           else R.root(A.profiles.list().length > 1 ? 'profiles' : 'home');
@@ -1142,5 +1476,6 @@
   buildRail();
   if (!A.creds || !(A.creds.base || A.creds.url)) R.root('login');
   else R.root(A.profiles.list().length > 1 ? 'profiles' : 'home');
+  A.disk.prune();
   A.log('başladı · ' + navigator.userAgent.slice(0, 90));
 }(App));

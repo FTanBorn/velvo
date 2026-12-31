@@ -30,6 +30,7 @@ html, body {
 .plot { font-size: 28px; color: #d6d9df; line-height: 1.45; margin: 0; }
 .clamp2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .clamp3 { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.clamp4 { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .badges { white-space: normal; }
 .badge { display: inline-block; font-size: 21px; font-weight: 700; padding: 5px 13px; border-radius: 8px; background: rgba(255,255,255,.13); color: #f1f2f5; margin: 0 10px 10px 0; }
 .badge.acc { background: rgba(230,0,92,.25); color: #ff8fb7; }
@@ -110,22 +111,68 @@ svg { width: 1.1em; height: 1.1em; vertical-align: middle; }
 .seg span { display: inline-block; padding: 12px 26px; border-radius: 10px; font-size: 26px; font-weight: 600; color: #c4c8d0; }
 .seg span.on { background: rgba(255,255,255,.18); color: #fff; }
 .seg span.focus { background: #fff; color: #0a0b0f; }
-.ep { width: 560px; height: 196px; margin-right: 22px; background: rgba(255,255,255,.07); border-radius: 16px; padding: 14px; position: relative; white-space: nowrap; }
-.ep .im { display: inline-block; vertical-align: top; width: 112px; height: 168px; border-radius: 10px; background: #23262d center no-repeat; background-size: cover; }
-.ep .tx { display: inline-block; vertical-align: top; width: 400px; margin-left: 18px; white-space: normal; }
-.ep .tt { font-size: 26px; font-weight: 700; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ep .du { font-size: 21px; color: #9aa0aa; margin: 2px 0 6px; }
-.ep .pl { font-size: 21px; color: #c6cad1; line-height: 1.35; }
-.ep .bar { position: absolute; left: 146px; right: 18px; bottom: 14px; height: 6px; border-radius: 3px; background: rgba(255,255,255,.18); }
-.ep .bar i { display: block; height: 100%; border-radius: 3px; background: #e6005c; }
-.ep .done { position: absolute; right: 16px; top: 12px; color: #7ae8cf; }
-.ep.focus { box-shadow: 0 0 0 5px #fff; background: rgba(255,255,255,.14); }
 .poster-big { position: absolute; width: 380px; height: 570px; border-radius: 20px; background: #23262d center no-repeat; background-size: cover; box-shadow: 0 24px 60px rgba(0,0,0,.6); }
 .kv { font-size: 25px; margin-top: 18px; }
 .kv div { margin-bottom: 6px; }
 .kv b { display: inline-block; width: 180px; color: #7d838e; font-weight: 500; vertical-align: top; }
 .kv span { display: inline-block; width: 1000px; vertical-align: top; }
 .langbox { margin-top: 18px; min-height: 52px; }
+
+/* ---------- dizi sayfası: solda bilgi, sağda sezonlar ve bölümler ---------- */
+.wbar { position: absolute; left: 10px; right: 10px; bottom: 10px; height: 7px; border-radius: 4px; background: rgba(0,0,0,.6); overflow: hidden; }
+.wbar i { display: block; height: 100%; border-radius: 4px; background: #e6005c; }
+.pc .seen { position: absolute; right: 10px; bottom: 10px; width: 40px; height: 40px; line-height: 36px; border-radius: 20px; background: #1fc7a6; color: #06231d; text-align: center; font-size: 24px; }
+.show-scrim { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; background: linear-gradient(90deg, rgba(10,11,15,.9) 0%, rgba(10,11,15,.84) 38%, rgba(10,11,15,.95) 48%, rgba(10,11,15,.97) 100%); }
+.show-info { position: absolute; left: 90px; top: 0; width: 620px; height: 1080px; }
+.show-info .crumb { margin-top: 56px; font-size: 25px; color: #c9cdd4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.show-title { font-size: 62px; font-weight: 800; letter-spacing: -1px; line-height: 1.08; margin: 26px 0 0; }
+.show-meta { margin: 18px 0 16px; font-size: 25px; max-height: 72px; overflow: hidden; }
+.show-meta .sep { margin: 0 13px; }
+.show-info .badges { max-height: 98px; overflow: hidden; }
+.show-info .plot { font-size: 25px; margin-top: 6px; }
+.show-prog { margin-top: 28px; }
+.show-prog .n { font-size: 25px; font-weight: 700; margin-bottom: 12px; }
+.show-prog .bar { height: 8px; border-radius: 4px; background: rgba(255,255,255,.18); overflow: hidden; }
+.show-prog .bar i { display: block; height: 100%; border-radius: 4px; background: #1fc7a6; }
+.show-btns { margin-top: 30px; }
+.show-btns > div { margin-bottom: 16px; white-space: nowrap; }
+.show-btns .btn { height: 76px; line-height: 76px; font-size: 27px; padding: 0 28px; margin-right: 14px; }
+.show-btns .btn.wide { display: block; margin-right: 0; text-align: center; overflow: hidden; text-overflow: ellipsis; }
+.show-btns .btn.wide.focus { transform: scale(1.02); }
+.show-btns .btn.round { width: 76px; padding: 0; }
+.show-eps { position: absolute; left: 770px; top: 0; width: 1150px; height: 1080px; }
+.seasons { position: absolute; left: 0; top: 44px; width: 1150px; height: 112px; overflow: hidden; }
+.seasons .hs { position: absolute; left: 10px; top: 8px; height: 96px; }
+.season { height: 92px; min-width: 190px; padding: 14px 24px 0; margin-right: 14px; border-radius: 16px; background: rgba(255,255,255,.08); position: relative; overflow: hidden; color: #c4c8d0; white-space: nowrap !important; }
+.season b { font-size: 27px; font-weight: 700; }
+.season small { float: right; font-size: 22px; line-height: 38px; margin-left: 26px; color: #9aa0aa; }
+.season .sbar { position: absolute; left: 24px; right: 24px; bottom: 16px; height: 6px; border-radius: 3px; background: rgba(255,255,255,.16); overflow: hidden; }
+.season .sbar i { display: block; height: 100%; background: #1fc7a6; }
+.season.on { background: rgba(255,255,255,.2); color: #fff; }
+.season.full small { color: #7ae8cf; }
+.season.focus { background: #fff; color: #0a0b0f; }
+.season.focus small { color: #4b515c; }
+.season.focus .sbar { background: rgba(0,0,0,.14); }
+.show-sum { position: absolute; left: 14px; top: 168px; width: 1070px; font-size: 24px; color: #aeb3bd; }
+.show-sum .hint { position: absolute; right: 0; top: 0; }
+.show-sum .hint i { display: inline-block; width: 30px; height: 14px; border-radius: 7px; background: #27b35f; margin-right: 12px; }
+.show-eps .vs { left: 0; top: 214px; width: 1150px; height: 866px; }
+.show-eps .vtrack { padding: 8px 0 0 10px; }
+.epr { width: 1074px; height: 168px; margin-bottom: 14px; border-radius: 16px; background: rgba(255,255,255,.06); white-space: nowrap; }
+.epr .im { position: absolute; left: 14px; top: 14px; width: 249px; height: 140px; border-radius: 10px; background: #23262d center no-repeat; background-size: cover; overflow: hidden; }
+.epr .tx { position: absolute; left: 287px; top: 14px; width: 600px; white-space: normal; }
+.epr .tt { font-size: 28px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.epr .du { font-size: 22px; color: #9aa0aa; margin: 2px 0 6px; min-height: 30px; }
+.epr .du .sep { display: inline-block; width: 6px; height: 6px; border-radius: 3px; background: #6b717c; vertical-align: middle; margin: 0 14px; }
+.epr .pl { font-size: 22px; line-height: 1.35; color: #c6cad1; }
+.epr .stt { position: absolute; right: 24px; top: 0; line-height: 168px; font-size: 23px; font-weight: 700; }
+.epr .ok { color: #7ae8cf; }
+.epr .ok svg { margin: -4px 8px 0 0; }
+.epr .up { display: inline-block; line-height: 44px; padding: 0 18px; border-radius: 22px; background: #e6005c; color: #fff; }
+.epr.seen .im { opacity: .45; }
+.epr.seen .tt, .epr.seen .pl { color: #8f95a0; }
+.epr.focus { background: rgba(255,255,255,.17); box-shadow: 0 0 0 5px #fff; }
+.epr.focus .tt, .epr.focus .pl { color: #fff; }
 
 /* ---------- liste sayfaları (filmler, diziler, canlı, listem) ---------- */
 .side { position: absolute; left: 120px; top: 0; width: 440px; height: 1080px; background: #101217; }

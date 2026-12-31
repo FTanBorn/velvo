@@ -300,6 +300,12 @@
   function applyPrefs() {
     if (P.applied || !P.probe || P.v.readyState < 1 || !P.v.mediaId) return;
     P.applied = true;
+    if (P.keep) { // yeniden bağlandı: izlerken seçilmiş kanalları sessizce geri getir
+      var k = P.keep;
+      if (k.audio < audioCount() && k.audio !== activeAudio()) selectAudio(k.audio);
+      if (k.sub >= 0) selectSub(k.sub);
+      return;
+    }
     var msg = [], auds = audioList(), subs = P.probe.subs;
     var mem = P.item.kind === 'series' ? trackMem()[P.item.seriesId] : null;
     var fromMem = false;
@@ -332,8 +338,9 @@
   // ---- ilerleme kaydı
   function saveProgress(final) {
     var it = P.item, v = P.v;
-    if (!it || it.kind === 'live' || !v.duration || !isFinite(v.duration)) return;
+    if (!it || it.kind === 'live' || P.recover || !v.duration || !isFinite(v.duration)) return; // yeniden bağlanırken süre sıfırdır
     var t = v.currentTime, dur = v.duration, finished = t / dur > 0.95;
+    if (it.kind === 'series' && finished) A.watched.finish(it, P.queue && P.queue.length);
     if (it.kind === 'movie') {
       A.progress.put('m' + it.id, { type: 'movie', id: it.id, title: it.title, poster: it.poster, backdrop: it.backdrop, ext: it.ext, t: finished ? 0 : t, dur: dur });
     } else {
@@ -400,11 +407,18 @@
     if (!osdVisible()) showControls('p-seek');
     armHide();
     clearTimeout(P.seekTimer);
-    P.seekTimer = setTimeout(function () { P.v.currentTime = P.seekTarget; P.seekTarget = null; }, 650);
+    P.seekTimer = setTimeout(function () { P.v.currentTime = P.seekTarget; if (P.recover) P.resumeAt = P.seekTarget; P.seekTarget = null; }, 650);
   }
 
+  function play() {
+    if (P.failed) { load(P.item); return; }
+    P.userPaused = false;
+    P.v.play();
+  }
+  function pause() { P.userPaused = true; P.v.pause(); }
+
   function togglePlay() {
-    if (P.v.paused) P.v.play(); else P.v.pause();
+    if (P.v.paused || P.failed) play(); else pause();
     labels();
     armHide();
   }
@@ -412,7 +426,7 @@
   // Düğme yazıları: seçili ses ve altyazı, oynat/duraklat ikonu
   function labels() {
     if (!P.bPlay) return;
-    P.bPlay.innerHTML = P.v.paused ? A.icon.play : A.icon.pause;
+    P.bPlay.innerHTML = P.v.paused || P.failed ? A.icon.play : A.icon.pause;
     if (P.bAudio) {
       var auds = audioList(), a = auds[activeAudio()];
       P.bAudio.innerHTML = IC.lang + '<span>' + A.esc(a ? a.label : 'Ses') + '</span>';
@@ -511,8 +525,89 @@
   }
 
   // ---- oynatma
+  // ---- kopan yayına yeniden bağlanma
+  // Canlı yayın: hata, erken bitiş ya da 12 sn donma. Film/bölüm: oynarken gelen hata (kaldığı yerden sürer).
+  var STALL = 12000, WAITS = [500, 1500, 3000, 5000, 8000, 12000, 15000, 15000, 15000, 15000];
+
+  function resetRecovery() {
+    clearTimeout(P.reTimer);
+    P.reTimer = null;
+    P.recover = false;
+    P.tries = 0;
+    P.played = false;
+    P.lastT = 0;
+    P.keep = null;
+    P.moveAt = Date.now();
+    P.okSince = 0;
+  }
+
+  // Yeniden bağlanma planlar; hak kalmadıysa false döner
+  function reconnect(why) {
+    if (P.reTimer) return true;
+    var live = P.item.kind === 'live';
+    // hiç açılmamış kanalda uzun uzun deneme
+    var max = live ? (P.played ? WAITS.length : 3) : (P.played ? 4 : 0);
+    if (P.tries >= max) return false;
+    if (P.played && !P.recover) A.toast('Bağlantı koptu, yeniden bağlanılıyor…');
+    if (!P.recover) {
+      P.resumeAt = live ? 0 : P.lastT;
+      if (P.applied) P.keep = { audio: activeAudio(), sub: P.subSel };
+    }
+    P.recover = true;
+    P.okSince = 0;
+    P.pauseIcon.classList.add('hidden');
+    P.spin.classList.remove('hidden');
+    A.log('yeniden bağlan (' + why + ') deneme ' + (P.tries + 1));
+    P.reTimer = setTimeout(function () {
+      P.reTimer = null;
+      if (live && !A.isM3U()) P.url = A.streamUrl('live', P.item.id, /\.m3u8$/.test(P.url) ? 'ts' : 'm3u8');
+      P.moveAt = Date.now();
+      P.applied = false;
+      P.v.src = P.url;
+      P.v.load();
+      if (!P.userPaused) P.v.play();
+    }, WAITS[P.tries++]);
+    return true;
+  }
+
+  function giveUp(code) {
+    clearTimeout(P.reTimer);
+    P.reTimer = null;
+    P.failed = true;
+    P.pauseIcon.classList.add('hidden');
+    P.spin.classList.add('hidden');
+    A.toast(P.item.kind === 'live' ? 'Yayın açılamadı. Tekrar denemek için oynat düğmesine bas.' : 'Video açılamadı (hata ' + code + ')');
+    showControls('p-play');
+    labels();
+  }
+
+  // 2 sn'de bir: canlı yayın ilerliyor mu?
+  function watch() {
+    var v = P.v, now = Date.now();
+    if (P.item.kind !== 'live' || P.zapTimer || P.reTimer || P.failed || P.userPaused) { P.moveAt = now; return; }
+    if (now - P.moveAt > STALL && !reconnect('donma')) giveUp('-');
+  }
+
+  // Görüntü ilerledikçe çağrılır
+  function progressed() {
+    var t = P.v.currentTime, now = Date.now();
+    if (P.reTimer || !t || t === P.lastT || P.v.readyState < 2) return; // kopan kaynağın son olayları kaldığı yeri silmesin
+    if (P.recover && P.item.kind !== 'live' && t < P.resumeAt - 5) return; // henüz kaldığı yere sarılmadı
+    P.lastT = t;
+    P.moveAt = now;
+    P.played = true;
+    P.recover = false;
+    if (!P.okSince) P.okSince = now;
+    if (now - P.okSince > 20000) P.tries = 0; // 20 sn sorunsuz: sayaç sıfırlanır
+  }
+
   function load(item) {
     P.item = item;
+    P.failed = false;
+    P.userPaused = false;
+    clearTimeout(P.zapTimer);
+    P.zapTimer = null;
+    resetRecovery();
     P.applied = false;
     P.probe = null;
     P.subSel = -1;
@@ -545,6 +640,8 @@
 
   function playQueue(i) {
     saveProgress(true);
+    // jenerikte "Sonraki bölüm"e basıldıysa bölüm izlenmiş sayılır
+    if (i > P.qi && !P.recover && P.v.duration && P.v.currentTime / P.v.duration > 0.85) A.watched.finish(P.item, P.queue.length);
     var ep = P.queue[i], base = P.item;
     P.qi = i;
     closePop(true);
@@ -552,17 +649,33 @@
       seriesId: base.seriesId, season: ep.season, epNum: ep.num, epTitle: ep.title, poster: base.poster, backdrop: base.backdrop, resume: true });
   }
 
+  // Kanal değiştir: ad ve sıra hemen görünür, yayın tuşa basma durunca açılır.
+  // Art arda basışta aradaki kanallara bağlanılmaz.
   function zap(d) {
-    if (!P.list || !P.list.length) return;
+    if (!P.list || P.list.length < 2) return;
     P.li = (P.li + d + P.list.length) % P.list.length;
     var ch = P.list[P.li];
-    load({ kind: 'live', id: ch.id, title: ch.title, sub: P.item.sub ? P.item.sub.replace(/ ·.*$/, '') : '' });
+    P.title.textContent = ch.title;
+    P.sub.textContent = (P.li + 1) + ' / ' + P.list.length;
+    showControls('p-play');
+    armHide();
+    clearTimeout(P.reTimer);
+    P.reTimer = null;
+    clearTimeout(P.zapTimer);
+    P.zapTimer = setTimeout(function () {
+      load({ kind: 'live', id: ch.id, title: ch.title, sub: ch.catName || '' });
+    }, 450);
   }
 
   function bindVideo(v) {
-    v.addEventListener('loadedmetadata', function () {
+    // Ekrandan çıkıldıktan sonra gelen olayları yok say
+    function on(name, fn) { v.addEventListener(name, function () { if (P.active && P.v === v) fn(); }, false); }
+    on('loadedmetadata', function () {
       var it = P.item;
-      if (!P.resumeDone && it.resume && it.kind !== 'live') {
+      if (P.recover && P.resumeAt > 0) {
+        P.resumeDone = true;
+        v.currentTime = P.resumeAt;
+      } else if (!P.resumeDone && it.resume && it.kind !== 'live') {
         P.resumeDone = true;
         var saved = A.progress.get((it.kind === 'movie' ? 'm' : 'e') + it.id);
         if (saved && saved.t > 30 && saved.dur && saved.t < saved.dur * 0.95) {
@@ -573,24 +686,21 @@
       updateBar();
       applyPrefs();
       labels();
-    }, false);
-    v.addEventListener('playing', function () { P.spin.classList.add('hidden'); P.pauseIcon.classList.add('hidden'); applyPrefs(); labels(); armHide(); }, false);
-    v.addEventListener('waiting', function () { P.spin.classList.remove('hidden'); }, false);
-    v.addEventListener('pause', function () { if (!v.ended) P.pauseIcon.classList.remove('hidden'); labels(); if (!osdVisible()) showControls('p-play'); else armHide(); }, false);
-    v.addEventListener('play', function () { P.pauseIcon.classList.add('hidden'); labels(); }, false);
-    v.addEventListener('timeupdate', function () { if (P.seekTarget == null) updateBar(); }, false);
-    v.addEventListener('error', function () {
+    });
+    on('playing', function () { P.spin.classList.add('hidden'); P.pauseIcon.classList.add('hidden'); applyPrefs(); labels(); armHide(); });
+    on('waiting', function () { P.spin.classList.remove('hidden'); });
+    on('pause', function () { if (!v.paused || P.recover || v.error) return; if (!v.ended) P.pauseIcon.classList.remove('hidden'); labels(); if (!osdVisible()) showControls('p-play'); else armHide(); });
+    on('play', function () { P.pauseIcon.classList.add('hidden'); labels(); });
+    on('timeupdate', function () { progressed(); if (P.seekTarget == null && !P.recover) updateBar(); });
+    on('error', function () {
       P.spin.classList.add('hidden');
       var code = v.error ? v.error.code : '?';
       A.log('video hatası: ' + code);
-      if (P.item.kind === 'live' && !A.isM3U() && /\.m3u8$/.test(P.url)) {
-        P.url = A.streamUrl('live', P.item.id, 'ts');
-        v.src = P.url; v.load(); v.play();
-        return;
-      }
-      A.toast('Video açılamadı (hata ' + code + ')');
-    }, false);
-    v.addEventListener('ended', function () {
+      if (P.zapTimer) return; // kullanıcı zaten başka kanala geçiyor
+      if (!reconnect('hata ' + code)) giveUp(code);
+    });
+    on('ended', function () {
+      if (P.item.kind === 'live') { if (!P.zapTimer && !reconnect('yayın bitti')) giveUp('-'); return; }
       saveProgress(true);
       var next = P.queue && P.queue[P.qi + 1];
       if (next) {
@@ -599,7 +709,7 @@
       } else {
         A.router.back();
       }
-    }, false);
+    });
   }
 
   function pbtn(key, cls, html, onok) {
@@ -670,8 +780,11 @@
 
       P.v.addEventListener('click', togglePlay, false); // Magic Remote imleciyle tıklama
       bindVideo(P.v);
+      P.active = true;
       clearInterval(P.saveTimer);
       P.saveTimer = setInterval(function () { saveProgress(false); }, 10000);
+      clearInterval(P.watchTimer);
+      P.watchTimer = setInterval(watch, 2000);
       entry.waitFocus = true;
       load(params.item);
     },
@@ -683,14 +796,15 @@
         return false; // listede gezinme ve seçim odak motorunda
       }
       // her durumda çalışan medya tuşları
-      if (k === K.PLAY) { P.v.play(); return true; }
-      if (k === K.PAUSE) { P.v.pause(); return true; }
+      if (k === K.PLAY) { play(); return true; }
+      if (k === K.PAUSE) { pause(); return true; }
       if (k === K.PLAYPAUSE) { togglePlay(); return true; }
       if (k === K.STOP) { A.router.back(); return true; }
       if (k === K.RW) { seekBy(-10); return true; }
       if (k === K.FF) { seekBy(10); return true; }
-      if (live && k === K.CH_UP) { zap(-1); return true; }
-      if (live && k === K.CH_DOWN) { zap(1); return true; }
+      // canlıda kontroller tek satırdır; yukarı/aşağı kontroller açıkken de kanal değiştirir
+      if (live && (k === K.CH_UP || k === K.UP)) { zap(-1); return true; }
+      if (live && (k === K.CH_DOWN || k === K.DOWN)) { zap(1); return true; }
       if (k === K.YELLOW) {
         var n = audioCount();
         if (n > 1) { var a = (activeAudio() + 1) % n; selectAudio(a); rememberTracks(a); setTimeout(labels, 200); A.toast(audioList()[a].label + ' ses'); }
@@ -711,8 +825,6 @@
         if (k === K.BACK || k === K.ESC) return false; // oynatıcıdan çık
         if (!live && k === K.LEFT) { seekBy(-10); return true; }
         if (!live && k === K.RIGHT) { seekBy(10); return true; }
-        if (live && k === K.UP) { zap(-1); return true; }
-        if (live && k === K.DOWN) { zap(1); return true; }
         showControls('p-play'); // ilk basış sadece kontrolleri açar
         return true;
       }
@@ -722,7 +834,12 @@
 
     leave: function () {
       saveProgress(true);
+      P.active = false;
       clearInterval(P.saveTimer);
+      clearInterval(P.watchTimer);
+      clearTimeout(P.reTimer);
+      clearTimeout(P.zapTimer);
+      P.reTimer = P.zapTimer = null;
       clearTimeout(P.osdTimer);
       try { P.v.pause(); P.v.removeAttribute('src'); P.v.load(); } catch (e) { /* yoksay */ }
     }
